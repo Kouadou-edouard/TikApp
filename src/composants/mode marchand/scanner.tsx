@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { Camera, History, ArrowLeft, CheckCircle, XCircle, Clock, Ticket as TicketIcon } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import { Camera, History, Check, X, Keyboard, ScanLine, ShieldCheck, ArrowRight } from 'lucide-react';
+import clsx from 'clsx';
 import { db } from "../../firebase";
 import {
   collection,
@@ -13,438 +13,290 @@ import {
   addDoc,
 } from "firebase/firestore";
 import { QrReader } from 'react-qr-reader';
-import 'bootstrap/dist/css/bootstrap.min.css';
+import { useAuth } from '../../contexte/auth';
+import { formaterHeure } from '../../utils/format';
+import NavigationBas from '../ui/NavigationBas';
+import Bouton, { Spinner } from '../ui/Bouton';
+import { EtatVide } from '../ui/Elements';
 
 interface ScanHistoryItem {
   id: string;
   ticketId: string;
   eventId: string;
-  timestamp: string;
+  date: Date;
   status: 'Validé' | 'Non Valide';
 }
 
+interface Resultat {
+  valide: boolean;
+  motif: string;
+  evenement?: string;
+  code: string;
+}
+
+// Erreurs de décodage émises à chaque image sans QR code : elles sont normales
+const ERREURS_DE_LECTURE = ['NotFoundException', 'ChecksumException', 'FormatException'];
+
 const QRScanner: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'scanner' | 'history'>('scanner');
-  const [scanResult, setScanResult] = useState<string | null>(null);
   const [scanHistory, setScanHistory] = useState<ScanHistoryItem[]>([]);
-  const [isValid, setIsValid] = useState<boolean | null>(null);
-  const navigate = useNavigate();
+  const [resultat, setResultat] = useState<Resultat | null>(null);
+  const [verification, setVerification] = useState(false);
+  const [saisieManuelle, setSaisieManuelle] = useState(false);
+  const [codeManuel, setCodeManuel] = useState('');
+  const [evenements, setEvenements] = useState<Map<string, string>>(new Map());
+  const { user } = useAuth();
+  // Route protégée : le marchand est forcément connecté
+  const merchantId = user!.uid;
 
-  // 🔁 Charger l'historique de scan
+  // react-qr-reader garde la première version du callback : l'état courant passe par des références
+  const occupeRef = useRef(false);
+  const evenementsRef = useRef(evenements);
+  evenementsRef.current = evenements;
+
+  // 🔁 Charger l'historique de scan et les noms des événements du marchand connecté uniquement
   useEffect(() => {
     const fetchHistory = async () => {
       try {
-        const q = query(collection(db, "scanHistory"));
-        const querySnapshot = await getDocs(q);
-        const historyData = querySnapshot.docs.map(doc => ({
-          id: doc.id,
-          ...doc.data()
-        })) as ScanHistoryItem[];
-        setScanHistory(historyData);
+        const [historySnap, eventsSnap] = await Promise.all([
+          getDocs(query(collection(db, "scanHistory"), where("merchantId", "==", merchantId))),
+          getDocs(query(collection(db, "events"), where("userId", "==", merchantId))),
+        ]);
+        setEvenements(new Map(eventsSnap.docs.map(d => [d.id, d.data().title as string])));
+        setScanHistory(historySnap.docs
+          .map(d => ({
+            id: d.id,
+            ticketId: d.data().ticketId,
+            eventId: d.data().eventId,
+            date: (d.data().timestamp as Timestamp).toDate(),
+            status: d.data().status,
+          }))
+          .sort((a, b) => b.date.getTime() - a.date.getTime()));
       } catch (error) {
         console.error("Erreur lors du chargement de l'historique :", error);
       }
     };
     fetchHistory();
-  }, []);
+  }, [merchantId]);
 
-  const handleBackToDashboard = () => {
-    navigate('/dashboard-marchand');
-  };
+  // Enregistre chaque scan (validé ou refusé) dans l'historique du marchand
+  const enregistrerScan = useCallback(async (ticketId: string, eventId: string, status: ScanHistoryItem['status']) => {
+    const docRef = await addDoc(collection(db, "scanHistory"), {
+      merchantId,
+      ticketId,
+      eventId,
+      status,
+      timestamp: Timestamp.now(),
+    });
+    setScanHistory(prev => [{ id: docRef.id, ticketId, eventId, date: new Date(), status }, ...prev]);
+  }, [merchantId]);
 
   // 🎯 Vérifier le ticket scanné
-  const handleScan = async (result: string | null) => {
-    if (result) {
-      if (result === scanResult) return;
-      setScanResult(result);
+  const handleScan = useCallback(async (brut: string | null) => {
+    const result = brut?.trim().toLowerCase();
+    // Un seul billet traité à la fois, et pas de nouveau scan tant que le résultat est affiché
+    if (!result || occupeRef.current) return;
+    occupeRef.current = true;
+    setVerification(true);
 
-      try {
-        const q = query(collection(db, "tickets"), where("qrcode", "==", result));
-        const querySnapshot = await getDocs(q);
+    const afficher = (r: Resultat) => {
+      setResultat(r);
+      navigator.vibrate?.(r.valide ? 120 : [80, 60, 80]);
+    };
 
-        if (!querySnapshot.empty) {
-          const ticketDoc = querySnapshot.docs[0];
-          const ticketData = ticketDoc.data();
+    try {
+      // Seuls les billets des événements de ce marchand sont recherchés
+      const querySnapshot = await getDocs(
+        query(
+          collection(db, "tickets"),
+          where("ticket_id", "==", result),
+          where("merchant_id", "==", merchantId)
+        )
+      );
 
-          if (ticketData.status === "valid") {
-            await updateDoc(doc(db, "tickets", ticketDoc.id), { status: "used" });
-
-            const newHistory: ScanHistoryItem = {
-              id: ticketDoc.id,
-              ticketId: ticketData.ticket_id,
-              eventId: ticketData.event_id,
-              timestamp: new Date().toLocaleString(),
-              status: 'Validé',
-            };
-
-            await addDoc(collection(db, "scanHistory"), {
-              ...newHistory,
-              timestamp: Timestamp.now(),
-            });
-
-            setIsValid(true);
-            setScanHistory([newHistory, ...scanHistory]);
-          } else {
-            setIsValid(false);
-          }
-        } else {
-          setIsValid(false);
-        }
-      } catch (error) {
-        console.error("Erreur lors de la vérification du ticket :", error);
-        setIsValid(false);
+      if (querySnapshot.empty) {
+        afficher({ valide: false, motif: "Billet inconnu ou destiné à un autre organisateur", code: result });
+        await enregistrerScan(result, "", 'Non Valide');
+        return;
       }
+
+      const ticketDoc = querySnapshot.docs[0];
+      const ticketData = ticketDoc.data();
+      const evenement = evenementsRef.current.get(ticketData.event_id);
+
+      if (ticketData.status === "valid") {
+        await updateDoc(doc(db, "tickets", ticketDoc.id), { status: "used" });
+        afficher({ valide: true, motif: "Bonne soirée !", evenement, code: result });
+        await enregistrerScan(ticketData.ticket_id, ticketData.event_id, 'Validé');
+      } else {
+        afficher({ valide: false, motif: "Ce billet a déjà été utilisé", evenement, code: result });
+        await enregistrerScan(ticketData.ticket_id, ticketData.event_id, 'Non Valide');
+      }
+    } catch (error) {
+      console.error("Erreur lors de la vérification du ticket :", error);
+      afficher({ valide: false, motif: "Vérification impossible, réessayez", code: result });
+    } finally {
+      setVerification(false);
     }
+  }, [merchantId, enregistrerScan]);
+
+  const scannerSuivant = () => {
+    setResultat(null);
+    setCodeManuel('');
+    occupeRef.current = false;
   };
 
-  const handleError = (err: any) => {
+  const handleError = (err: unknown) => {
+    if (err instanceof Error && ERREURS_DE_LECTURE.includes(err.name)) return;
     console.error("Erreur du scanner :", err);
   };
 
+  const validesAujourdhui = scanHistory.filter(s => s.status === 'Validé' && s.date.toDateString() === new Date().toDateString()).length;
+
   return (
-    <>
-      <style dangerouslySetInnerHTML={{
-        __html: `
-          .scanner-container {
-            min-height: 100vh;
-            background: linear-gradient(135deg, #FAF7F0 0%, #F5F1E8 100%);
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            padding: 24px 0;
-          }
-          
-          .scanner-header {
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            margin-bottom: 24px;
-          }
-          
-          .back-button-scanner {
-            background: rgba(255, 255, 255, 0.9) !important;
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 12px !important;
-            padding: 12px 20px !important;
-            font-weight: 600 !important;
-            font-size: 15px !important;
-            color: #8B4513 !important;
-            transition: all 0.3s ease !important;
-            display: flex !important;
-            align-items: center !important;
-            gap: 8px !important;
-          }
-          
-          .back-button-scanner:hover {
-            background: rgba(255, 255, 255, 1) !important;
-            box-shadow: 0 4px 20px rgba(139, 69, 19, 0.15) !important;
-            transform: translateX(-2px);
-          }
-          
-          .scanner-tabs {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 16px !important;
-            padding: 8px !important;
-            margin-bottom: 24px;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.08) !important;
-            display: flex;
-            gap: 8px;
-          }
-          
-          .tab-button-scanner {
-            flex: 1;
-            background: transparent !important;
-            border: none !important;
-            border-radius: 10px !important;
-            padding: 14px 20px !important;
-            font-weight: 600 !important;
-            font-size: 15px !important;
-            color: #8B4513 !important;
-            transition: all 0.3s ease !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            gap: 8px !important;
-          }
-          
-          .tab-button-scanner.active {
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            color: white !important;
-            box-shadow: 0 4px 16px rgba(139, 69, 19, 0.3) !important;
-          }
-          
-          .tab-button-scanner:hover:not(.active) {
-            background: rgba(139, 69, 19, 0.05) !important;
-          }
-          
-          .scanner-section {
-            text-align: center;
-          }
-          
-          .qr-reader-wrapper {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border: 2px solid rgba(139, 69, 19, 0.15) !important;
-            border-radius: 24px !important;
-            padding: 16px !important;
-            margin: 0 auto 24px;
-            max-width: 400px;
-            box-shadow: 0 12px 48px rgba(0, 0, 0, 0.1) !important;
-            overflow: hidden;
-          }
-          
-          .qr-reader-wrapper video {
-            border-radius: 16px !important;
-          }
-          
-          .scan-result {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border-radius: 16px !important;
-            padding: 20px 24px !important;
-            max-width: 400px;
-            margin: 0 auto;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.08) !important;
-          }
-          
-          .scan-result.valid {
-            border: 2px solid #10B981 !important;
-            background: linear-gradient(135deg, rgba(16, 185, 129, 0.1) 0%, rgba(5, 150, 105, 0.05) 100%) !important;
-          }
-          
-          .scan-result.invalid {
-            border: 2px solid #EF4444 !important;
-            background: linear-gradient(135deg, rgba(239, 68, 68, 0.1) 0%, rgba(220, 38, 38, 0.05) 100%) !important;
-          }
-          
-          .scan-result-icon {
-            width: 64px;
-            height: 64px;
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto 16px;
-          }
-          
-          .scan-result-icon.valid {
-            background: linear-gradient(135deg, #10B981 0%, #059669 100%);
-            box-shadow: 0 8px 32px rgba(16, 185, 129, 0.3);
-          }
-          
-          .scan-result-icon.invalid {
-            background: linear-gradient(135deg, #EF4444 0%, #DC2626 100%);
-            box-shadow: 0 8px 32px rgba(239, 68, 68, 0.3);
-          }
-          
-          .scan-result-text {
-            font-size: 20px;
-            font-weight: 700;
-            margin: 0;
-          }
-          
-          .scan-result-text.valid {
-            color: #059669;
-          }
-          
-          .scan-result-text.invalid {
-            color: #DC2626;
-          }
-          
-          .history-list {
-            max-width: 600px;
-            margin: 0 auto;
-          }
-          
-          .history-item {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 16px !important;
-            padding: 20px !important;
-            margin-bottom: 16px;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.06) !important;
-            transition: all 0.3s ease;
-          }
-          
-          .history-item:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.1) !important;
-          }
-          
-          .history-item-row {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            margin-bottom: 10px;
-            font-size: 15px;
-            color: #4B5563;
-            font-weight: 500;
-          }
-          
-          .history-item-row:last-child {
-            margin-bottom: 0;
-          }
-          
-          .history-item-icon {
-            width: 18px;
-            height: 18px;
-            color: #8B4513 !important;
-            flex-shrink: 0;
-          }
-          
-          .history-item-label {
-            font-weight: 700;
-            color: #2C1810;
-          }
-          
-          .history-status-badge {
-            display: inline-flex;
-            align-items: center;
-            gap: 6px;
-            padding: 6px 16px;
-            border-radius: 20px;
-            font-size: 13px;
-            font-weight: 700;
-            margin-top: 12px;
-          }
-          
-          .history-status-badge.valid {
-            background: linear-gradient(135deg, #10B981 0%, #059669 100%);
-            color: white;
-          }
-          
-          .history-status-badge.invalid {
-            background: linear-gradient(135deg, #EF4444 0%, #DC2626 100%);
-            color: white;
-          }
-          
-          .empty-history {
-            text-align: center;
-            padding: 80px 20px;
-          }
-          
-          .empty-history-icon {
-            width: 80px;
-            height: 80px;
-            background: linear-gradient(135deg, rgba(139, 69, 19, 0.1) 0%, rgba(101, 67, 33, 0.05) 100%);
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto 24px;
-          }
-          
-          .empty-history-text {
-            font-size: 18px;
-            font-weight: 600;
-            color: #8B7355;
-          }
-        `
-      }} />
-
-      <div className="scanner-container">
-        <div className="container">
-          {/* Header */}
-          <div className="scanner-header">
-            <button className="back-button-scanner" onClick={handleBackToDashboard}>
-              <ArrowLeft size={20} />
-              Retour au Tableau de bord
-            </button>
+    <div className="min-h-dvh bg-ink-950 text-white" style={{ ['--fond-page' as string]: 'var(--color-ink-950)' }}>
+      <main className="mx-auto max-w-xl animate-fade-in px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-36">
+        {/* En-tête */}
+        <header className="flex items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-semibold tracking-[0.2em] text-flame-300 uppercase">Contrôle des entrées</p>
+            <h1 className="font-display text-2xl font-bold">Scanner</h1>
           </div>
-
-          {/* Tabs */}
-          <div className="scanner-tabs">
-            <button
-              className={`tab-button-scanner ${activeTab === 'scanner' ? 'active' : ''}`}
-              onClick={() => setActiveTab('scanner')}
-            >
-              <Camera size={20} />
-              Scanner
-            </button>
-            <button
-              className={`tab-button-scanner ${activeTab === 'history' ? 'active' : ''}`}
-              onClick={() => setActiveTab('history')}
-            >
-              <History size={20} />
-              Historique
-            </button>
+          <div className="flex items-center gap-2 rounded-2xl bg-white/[0.07] px-3 py-2 ring-1 ring-white/10">
+            <ShieldCheck size={18} className="text-emerald-400" />
+            <span className="text-sm"><strong className="font-display text-base">{validesAujourdhui}</strong> <span className="text-ink-300">entrée{validesAujourdhui > 1 ? 's' : ''} aujourd'hui</span></span>
           </div>
+        </header>
 
-          {/* Scanner Tab */}
-          {activeTab === 'scanner' ? (
-            <div className="scanner-section">
-              <div className="qr-reader-wrapper">
-                <QrReader
-                  constraints={{ facingMode: 'environment' }}
-                  onResult={(result, error) => {
-                    if (!!result) {
-                      handleScan(result.getText());
-                    }
-                    if (!!error) {
-                      handleError(error);
-                    }
-                  }}
-                  containerStyle={{ width: '100%' }}
-                  videoStyle={{ width: '100%' }}
-                />
-              </div>
-              
-              {isValid === true && (
-                <div className="scan-result valid">
-                  <div className="scan-result-icon valid">
-                    <CheckCircle size={36} color="white" />
-                  </div>
-                  <p className="scan-result-text valid">Ticket valide !</p>
-                </div>
-              )}
-              
-              {isValid === false && (
-                <div className="scan-result invalid">
-                  <div className="scan-result-icon invalid">
-                    <XCircle size={36} color="white" />
-                  </div>
-                  <p className="scan-result-text invalid">Ticket non valide ou déjà utilisé</p>
-                </div>
-              )}
-            </div>
-          ) : (
-            // History Tab
-            <div className="history-list">
-              {scanHistory.length > 0 ? (
-                scanHistory.map((scan) => (
-                  <div key={scan.id} className="history-item">
-                    <div className="history-item-row">
-                      <TicketIcon className="history-item-icon" />
-                      <span><span className="history-item-label">Ticket ID:</span> {scan.ticketId}</span>
-                    </div>
-                    <div className="history-item-row">
-                      <Camera className="history-item-icon" />
-                      <span><span className="history-item-label">Event ID:</span> {scan.eventId}</span>
-                    </div>
-                    <div className="history-item-row">
-                      <Clock className="history-item-icon" />
-                      <span><span className="history-item-label">Date:</span> {scan.timestamp}</span>
-                    </div>
-                    <div className={`history-status-badge ${scan.status === 'Validé' ? 'valid' : 'invalid'}`}>
-                      {scan.status === 'Validé' ? <CheckCircle size={16} /> : <XCircle size={16} />}
-                      {scan.status}
-                    </div>
-                  </div>
-                ))
-              ) : (
-                <div className="empty-history">
-                  <div className="empty-history-icon">
-                    <History size={40} color="#8B4513" />
-                  </div>
-                  <p className="empty-history-text">Aucun historique de scan trouvé</p>
-                </div>
-              )}
-            </div>
-          )}
+        {/* Onglets */}
+        <div className="relative mt-5 grid grid-cols-2 rounded-2xl bg-white/[0.07] p-1 ring-1 ring-white/10" role="tablist">
+          <span className={clsx('absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl bg-white transition-transform duration-500 ease-spring', activeTab === 'history' && 'translate-x-full')} />
+          {([['scanner', 'Scanner', Camera], ['history', 'Historique', History]] as const).map(([id, label, Icone]) => (
+            <button key={id} role="tab" aria-selected={activeTab === id} onClick={() => setActiveTab(id)}
+              className={clsx('relative z-10 flex items-center justify-center gap-2 py-2.5 text-sm font-semibold transition-colors', activeTab === id ? 'text-ink-950' : 'text-ink-300 hover:text-white')}>
+              <Icone size={18} />{label}
+            </button>
+          ))}
         </div>
-      </div>
-    </>
+
+        {activeTab === 'scanner' ? (
+          <section className="mt-6 animate-fade-up">
+            {/* Viseur */}
+            <div className="relative aspect-square overflow-hidden rounded-[2rem] bg-ink-900 ring-1 ring-white/10">
+              <QrReader
+                constraints={{ facingMode: 'environment' }}
+                onResult={(result, error) => {
+                  if (result) handleScan(result.getText());
+                  if (error) handleError(error);
+                }}
+                scanDelay={400}
+                containerStyle={{ width: '100%', height: '100%' }}
+                videoContainerStyle={{ width: '100%', height: '100%', paddingTop: 0 }}
+                videoStyle={{ width: '100%', height: '100%', objectFit: 'cover' }}
+              />
+              <div className="pointer-events-none absolute inset-0">
+                <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_38%,rgb(14_11_20/0.65)_72%)]" />
+                {/* Coins du cadre */}
+                <div className="absolute inset-[16%]">
+                  {['top-0 left-0 border-t-4 border-l-4 rounded-tl-3xl', 'top-0 right-0 border-t-4 border-r-4 rounded-tr-3xl', 'bottom-0 left-0 border-b-4 border-l-4 rounded-bl-3xl', 'right-0 bottom-0 border-r-4 border-b-4 rounded-br-3xl'].map(position => (
+                    <span key={position} className={clsx('absolute size-10 border-flame-500', position)} />
+                  ))}
+                  {!resultat && (
+                    <span className="absolute inset-x-2 h-0.5 animate-scan-line rounded-full bg-flame-400 shadow-[0_0_18px_4px] shadow-flame-500/70" />
+                  )}
+                </div>
+                <p className="absolute inset-x-0 bottom-5 text-center text-sm font-medium text-white/80">
+                  {verification ? 'Vérification du billet...' : 'Placez le QR code dans le cadre'}
+                </p>
+              </div>
+
+              {/* Résultat */}
+              {resultat && (
+                <div className={clsx(
+                  'absolute inset-0 flex animate-fade-in flex-col items-center justify-center p-6 text-center backdrop-blur-sm',
+                  resultat.valide ? 'bg-emerald-600/90' : 'bg-rose-600/90'
+                )}>
+                  <span className="mb-4 flex size-16 animate-pop items-center justify-center rounded-full bg-white/20">
+                    {resultat.valide ? <Check size={36} strokeWidth={3} /> : <X size={36} strokeWidth={3} />}
+                  </span>
+                  <span className="animate-stamp rounded-xl border-4 border-white px-4 py-1 font-display text-2xl font-extrabold tracking-widest uppercase">
+                    {resultat.valide ? 'Entrée validée' : 'Refusé'}
+                  </span>
+                  <p className="mt-5 font-semibold">{resultat.motif}</p>
+                  {resultat.evenement && <p className="mt-1 text-sm text-white/80">{resultat.evenement}</p>}
+                  <p className="mt-2 font-mono text-xs text-white/70">#{resultat.code.slice(0, 8).toUpperCase()}</p>
+                </div>
+              )}
+              {verification && !resultat && (
+                <div className="absolute inset-0 flex items-center justify-center bg-ink-950/50">
+                  <Spinner className="size-10 border-[3px] text-flame-400" />
+                </div>
+              )}
+            </div>
+
+            {resultat ? (
+              <Bouton taille="lg" pleineLargeur className="mt-5 animate-fade-up" icone={<ScanLine size={20} />} onClick={scannerSuivant}>
+                Scanner le billet suivant
+              </Bouton>
+            ) : saisieManuelle ? (
+              <form
+                className="mt-5 flex animate-fade-up gap-2"
+                onSubmit={(e) => { e.preventDefault(); handleScan(codeManuel); }}
+              >
+                <input
+                  autoFocus
+                  value={codeManuel}
+                  onChange={(e) => setCodeManuel(e.target.value)}
+                  placeholder="Code complet du billet"
+                  className="h-12 min-w-0 flex-1 rounded-2xl bg-white/[0.07] px-4 font-mono text-sm text-white ring-1 ring-white/15 outline-none placeholder:text-ink-400 focus:ring-2 focus:ring-flame-500"
+                  aria-label="Code du billet"
+                />
+                <Bouton type="submit" disabled={!codeManuel.trim()} chargement={verification} aria-label="Vérifier le code" icone={<ArrowRight size={20} />} />
+              </form>
+            ) : (
+              <Bouton variante="clair" pleineLargeur className="mt-5" icone={<Keyboard size={18} />} onClick={() => setSaisieManuelle(true)}>
+                Saisir le code manuellement
+              </Bouton>
+            )}
+          </section>
+        ) : (
+          // Historique
+          <section className="mt-6">
+            {scanHistory.length > 0 ? (
+              <ul className="space-y-2.5">
+                {scanHistory.map((scan, i) => {
+                  const valide = scan.status === 'Validé';
+                  return (
+                    <li
+                      key={scan.id}
+                      style={{ animationDelay: `${Math.min(i, 10) * 40}ms` }}
+                      className="flex animate-fade-up items-center gap-3 rounded-2xl bg-white/[0.06] p-3.5 ring-1 ring-white/10"
+                    >
+                      <span className={clsx('flex size-10 shrink-0 items-center justify-center rounded-xl', valide ? 'bg-emerald-500/15 text-emerald-400' : 'bg-rose-500/15 text-rose-400')}>
+                        {valide ? <Check size={20} strokeWidth={3} /> : <X size={20} strokeWidth={3} />}
+                      </span>
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate font-semibold">{evenements.get(scan.eventId) ?? (scan.eventId ? 'Événement supprimé' : 'Billet inconnu')}</p>
+                        <p className="font-mono text-xs text-ink-400">#{scan.ticketId.slice(0, 8).toUpperCase()}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className={clsx('text-sm font-semibold', valide ? 'text-emerald-400' : 'text-rose-400')}>{valide ? 'Validé' : 'Refusé'}</p>
+                        <p className="text-xs text-ink-400">{scan.date.toLocaleDateString('fr-FR', { day: '2-digit', month: 'short' })} · {formaterHeure(scan.date)}</p>
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <div className="rounded-3xl bg-paper text-ink-900">
+                <EtatVide icone={History} titre="Aucun scan pour le moment" texte="Les billets contrôlés apparaîtront ici." />
+              </div>
+            )}
+          </section>
+        )}
+      </main>
+      <NavigationBas />
+    </div>
   );
 };
 

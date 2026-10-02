@@ -1,0 +1,91 @@
+rules_version = '2';
+
+// Règles de sécurité TikApp
+// Principe : un utilisateur (qu'il soit en mode client ou marchand) n'accède qu'à ses propres données.
+// Seul le catalogue des événements est visible par tous les utilisateurs connectés.
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function connecte() {
+      return request.auth != null;
+    }
+
+    function estMoi(uid) {
+      return connecte() && request.auth.uid == uid;
+    }
+
+    function champsModifies() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    function evenement(eventId) {
+      return get(/databases/$(database)/documents/events/$(eventId)).data;
+    }
+
+    // ---------- Profils : strictement privés ----------
+    match /users/{uid} {
+      allow read: if estMoi(uid);
+      allow create: if estMoi(uid) && request.resource.data.user_id == uid;
+      allow update: if estMoi(uid) && !('user_id' in champsModifies());
+      allow delete: if false;
+    }
+
+    // ---------- Événements : catalogue public, gestion réservée au créateur ----------
+    match /events/{eventId} {
+      // Places restantes (les anciens événements n'avaient que "tickets")
+      function placesRestantes() {
+        return resource.data.get('availableTickets', resource.data.tickets);
+      }
+
+      // Achat simulé : un autre utilisateur ne peut que diminuer le nombre de places restantes
+      function achatDePlaces() {
+        return connecte()
+          && request.auth.uid != resource.data.userId
+          && champsModifies().hasOnly(['availableTickets'])
+          && request.resource.data.availableTickets is int
+          && request.resource.data.availableTickets >= 0
+          && request.resource.data.availableTickets < placesRestantes();
+      }
+
+      allow read: if connecte();
+      allow create: if connecte()
+        && request.resource.data.userId == request.auth.uid
+        && request.resource.data.availableTickets == request.resource.data.tickets;
+      allow update: if (estMoi(resource.data.userId) && !('userId' in champsModifies()))
+        || achatDePlaces();
+      allow delete: if estMoi(resource.data.userId);
+    }
+
+    // ---------- Billets : visibles par l'acheteur et par le marchand de l'événement ----------
+    match /tickets/{ticketId} {
+      allow read: if connecte()
+        && (resource.data.user_id == request.auth.uid || resource.data.merchant_id == request.auth.uid);
+
+      // Achat : pour soi-même, jamais pour son propre événement, au prix de l'événement
+      allow create: if connecte()
+        && request.resource.data.user_id == request.auth.uid
+        && request.resource.data.status == 'valid'
+        && request.resource.data.merchant_id == evenement(request.resource.data.event_id).userId
+        && request.resource.data.merchant_id != request.auth.uid
+        && request.resource.data.price == evenement(request.resource.data.event_id).price;
+
+      // Scan : seul le marchand de l'événement peut passer un billet valide en "utilisé"
+      allow update: if connecte()
+        && resource.data.merchant_id == request.auth.uid
+        && resource.data.status == 'valid'
+        && request.resource.data.status == 'used'
+        && champsModifies().hasOnly(['status']);
+
+      allow delete: if false;
+    }
+
+    // ---------- Historique des scans : privé à chaque marchand ----------
+    match /scanHistory/{scanId} {
+      allow read: if connecte() && resource.data.merchantId == request.auth.uid;
+      allow create: if connecte() && request.resource.data.merchantId == request.auth.uid;
+      allow update, delete: if false;
+    }
+
+    // Tout le reste est interdit par défaut
+  }
+}

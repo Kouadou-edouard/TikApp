@@ -1,358 +1,188 @@
-import React, { useState, useEffect } from 'react';
-import { X, Delete, CheckCircle, Lock } from 'lucide-react';
-import 'bootstrap/dist/css/bootstrap.min.css';
+import React, { useCallback, useEffect, useState } from 'react';
+import { Delete, Check, Lock } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import clsx from 'clsx';
 import { db } from '../../firebase';
 import { doc, getDoc } from 'firebase/firestore';
 import bcrypt from 'bcryptjs';
+import { useAuth } from '../../contexte/auth';
+import { FondNuit } from '../ui/EcranAuth';
+import Logo from '../ui/Logo';
+import { Spinner } from '../ui/Bouton';
+
+const MAX_LENGTH = 4;
+const TOUCHES = ['1', '2', '3', '4', '5', '6', '7', '8', '9'];
 
 const SecretCodeScreen: React.FC = () => {
   const [code, setCode] = useState('');
   const [error, setError] = useState('');
   const [isSuccess, setIsSuccess] = useState(false);
+  const [verification, setVerification] = useState(false);
+  // Incrémenté à chaque échec pour rejouer l'animation de secousse
+  const [echecs, setEchecs] = useState(0);
   const navigate = useNavigate();
-  const MAX_LENGTH = 4;
 
-  // Récupération de l'UID stocké en session
-  const userUID = localStorage.getItem("user_uid");
+  // La route est protégée : l'utilisateur est forcément connecté ici
+  const { user, validerPin, deconnexion } = useAuth();
+  const userUID = user?.uid;
 
-  useEffect(() => {
-    if (!userUID) {
-      navigate('/login');
-    }
-  }, [userUID, navigate]);
-
-  const verifyCode = async () => {
-    if (code.length !== MAX_LENGTH) {
-      setError('Le code doit contenir 4 chiffres');
-      return;
-    }
-  
+  const verifyCode = useCallback(async (codeSaisi: string) => {
+    setVerification(true);
     try {
-      console.log("Vérification du code PIN pour UID:", userUID);
-  
       const userDoc = await getDoc(doc(db, "users", userUID as string));
       if (!userDoc.exists()) {
-        console.error("Utilisateur introuvable !");
         setError("Utilisateur introuvable !");
         return;
       }
-  
-      const userData = userDoc.data();
-      console.log("Données utilisateur :", userData);
-  
-      const isMatch = await bcrypt.compare(code, userData.pin);
-      console.log("Résultat du bcrypt.compare :", isMatch);
-  
+
+      const isMatch = await bcrypt.compare(codeSaisi, userDoc.data().pin);
+
       if (isMatch) {
         setIsSuccess(true);
         setTimeout(() => {
+          validerPin();
           navigate('/welcome');
-        }, 1500);
+        }, 1200);
       } else {
-        setError('Code incorrect');
+        setError('Code incorrect, réessayez');
+        setEchecs(n => n + 1);
         setCode('');
       }
     } catch (error) {
       console.error("Erreur lors de la vérification :", error);
       setError("Erreur lors de la vérification.");
+      setCode('');
+    } finally {
+      setVerification(false);
     }
-  };
+  }, [userUID, validerPin, navigate]);
 
-  const handleConfirm = () => {
-    verifyCode();
-  };
+  // Vérification automatique dès que les 4 chiffres sont saisis
+  useEffect(() => {
+    if (code.length === MAX_LENGTH) verifyCode(code);
+  }, [code, verifyCode]);
 
-  const handleNumberClick = (num: string) => {
-    if (code.length < MAX_LENGTH) {
-      setCode((prev) => prev + num);
-      setError('');
-    }
-  };
-
-  const handleDelete = () => {
-    setCode(code.slice(0, -1));
+  const handleNumberClick = useCallback((num: string) => {
+    setCode(prev => (prev.length < MAX_LENGTH ? prev + num : prev));
     setError('');
+  }, []);
+
+  const handleDelete = useCallback(() => {
+    setCode(prev => prev.slice(0, -1));
+    setError('');
+  }, []);
+
+  // Saisie possible au clavier physique
+  useEffect(() => {
+    const surTouche = (e: KeyboardEvent) => {
+      if (/^\d$/.test(e.key)) handleNumberClick(e.key);
+      if (e.key === 'Backspace') handleDelete();
+    };
+    window.addEventListener('keydown', surTouche);
+    return () => window.removeEventListener('keydown', surTouche);
+  }, [handleNumberClick, handleDelete]);
+
+  const handleChangerDeCompte = async () => {
+    await deconnexion();
+    navigate('/');
   };
+
+  const bloque = verification || isSuccess;
 
   return (
-    <>
-      <style dangerouslySetInnerHTML={{
-        __html: `
-          .pin-container {
-            min-height: 100vh;
-            background: linear-gradient(135deg, #2C1810 0%, #1A0F0A 100%);
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            padding: 24px;
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            position: relative;
-            overflow: hidden;
-          }
-          
-          .pin-container::before {
-            content: '';
-            position: absolute;
-            top: 0;
-            left: 0;
-            right: 0;
-            bottom: 0;
-            background: radial-gradient(circle at 30% 40%, rgba(139, 69, 19, 0.3) 0%, transparent 50%),
-                        radial-gradient(circle at 70% 80%, rgba(101, 67, 33, 0.2) 0%, transparent 50%);
-            pointer-events: none;
-          }
-          
-          .pin-card {
-            background: rgba(255, 255, 255, 0.98) !important;
-            backdrop-filter: blur(20px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 32px !important;
-            padding: 48px 40px !important;
-            width: 100%;
-            max-width: 420px;
-            box-shadow: 0 32px 80px rgba(0, 0, 0, 0.4) !important;
-            position: relative;
-            z-index: 2;
-          }
-          
-          .pin-lock-icon {
-            width: 80px;
-            height: 80px;
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%);
-            border-radius: 24px;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto 32px;
-            box-shadow: 0 8px 32px rgba(139, 69, 19, 0.4);
-          }
-          
-          .pin-title {
-            font-size: 26px !important;
-            font-weight: 800 !important;
-            color: #2C1810 !important;
-            text-align: center;
-            margin-bottom: 32px !important;
-            line-height: 1.3;
-          }
-          
-          .pin-dots-container {
-            display: flex;
-            justify-content: center;
-            gap: 16px;
-            margin-bottom: 24px;
-          }
-          
-          .pin-dot {
-            width: 16px;
-            height: 16px;
-            border-radius: 50%;
-            transition: all 0.3s ease;
-          }
-          
-          .pin-dot.filled {
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%);
-            box-shadow: 0 4px 12px rgba(139, 69, 19, 0.4);
-            transform: scale(1.1);
-          }
-          
-          .pin-dot.empty {
-            background: #E5E7EB;
-            border: 2px solid #D1D5DB;
-          }
-          
-          .pin-error {
-            background: linear-gradient(135deg, rgba(239, 68, 68, 0.1) 0%, rgba(220, 38, 38, 0.05) 100%);
-            border: 1px solid #EF4444;
-            border-radius: 12px;
-            padding: 12px 16px;
-            text-align: center;
-            color: #DC2626;
-            font-size: 14px;
-            font-weight: 600;
-            margin-bottom: 24px;
-          }
-          
-          .pin-keypad {
-            display: grid;
-            grid-template-columns: repeat(3, 1fr);
-            gap: 16px;
-            margin-bottom: 24px;
-          }
-          
-          .pin-key {
-            width: 100%;
-            aspect-ratio: 1;
-            background: rgba(250, 250, 250, 0.8) !important;
-            border: 2px solid #E5E5E5 !important;
-            border-radius: 16px !important;
-            font-size: 28px !important;
-            font-weight: 700 !important;
-            color: #2C1810 !important;
-            transition: all 0.2s ease !important;
-            cursor: pointer;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-          }
-          
-          .pin-key:hover {
-            background: rgba(139, 69, 19, 0.1) !important;
-            border-color: #8B4513 !important;
-            transform: scale(1.05);
-          }
-          
-          .pin-key:active {
-            transform: scale(0.95);
-          }
-          
-          .pin-delete-button {
-            width: 100%;
-            padding: 16px !important;
-            background: rgba(239, 68, 68, 0.1) !important;
-            border: 2px solid rgba(239, 68, 68, 0.2) !important;
-            border-radius: 16px !important;
-            color: #DC2626 !important;
-            font-weight: 600 !important;
-            transition: all 0.3s ease !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            gap: 8px !important;
-            margin-bottom: 16px;
-          }
-          
-          .pin-delete-button:hover {
-            background: rgba(239, 68, 68, 0.15) !important;
-            border-color: rgba(239, 68, 68, 0.3) !important;
-          }
-          
-          .pin-confirm-button {
-            width: 100% !important;
-            padding: 18px !important;
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            border: none !important;
-            border-radius: 16px !important;
-            font-size: 18px !important;
-            font-weight: 700 !important;
-            color: white !important;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 8px 32px rgba(139, 69, 19, 0.3) !important;
-          }
-          
-          .pin-confirm-button:hover:not(:disabled) {
-            transform: translateY(-2px);
-            box-shadow: 0 12px 48px rgba(139, 69, 19, 0.4) !important;
-          }
-          
-          .pin-confirm-button:disabled {
-            background: #E5E7EB !important;
-            color: #9CA3AF !important;
-            box-shadow: none !important;
-            cursor: not-allowed !important;
-          }
-          
-          .pin-success-container {
-            text-align: center;
-            padding: 20px;
-          }
-          
-          .pin-success-icon {
-            width: 100px;
-            height: 100px;
-            background: linear-gradient(135deg, #10B981 0%, #059669 100%);
-            border-radius: 50%;
-            display: flex;
-            align-items: center;
-            justify-content: center;
-            margin: 0 auto 24px;
-            box-shadow: 0 12px 48px rgba(16, 185, 129, 0.4);
-            animation: successPulse 1.5s ease-in-out infinite;
-          }
-          
-          .pin-success-text {
-            font-size: 24px !important;
-            font-weight: 800 !important;
-            color: #059669 !important;
-            margin: 0;
-          }
-          
-          @keyframes successPulse {
-            0%, 100% { transform: scale(1); }
-            50% { transform: scale(1.05); }
-          }
-        `
-      }} />
+    <FondNuit className="min-h-dvh">
+      <div className="mx-auto flex min-h-dvh max-w-sm flex-col items-center px-6 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(1.5rem,env(safe-area-inset-bottom))]">
+        <Logo theme="clair" taille={34} />
 
-      <div className="pin-container">
-        <div className="pin-card">
+        <div className="flex flex-1 flex-col items-center justify-center py-8">
           {isSuccess ? (
-            <div className="pin-success-container">
-              <div className="pin-success-icon">
-                <CheckCircle size={56} color="white" />
+            <div className="flex animate-scale-in flex-col items-center text-center">
+              <div className="relative mb-6">
+                <span className="absolute inset-0 animate-pulse-ring rounded-full bg-emerald-400/50" />
+                <div className="relative flex size-24 items-center justify-center rounded-full bg-emerald-500 text-white shadow-2xl shadow-emerald-500/40">
+                  <Check size={48} strokeWidth={3} className="animate-pop" />
+                </div>
               </div>
-              <h2 className="pin-success-text">Code vérifié avec succès</h2>
+              <h1 className="font-display text-2xl font-bold text-white">Accès autorisé</h1>
+              <p className="mt-1 text-ink-300">Bonne séance sur TikApp !</p>
             </div>
           ) : (
             <>
-              <div className="pin-lock-icon">
-                <Lock size={40} color="white" />
+              <div className="mb-6 flex size-16 animate-fade-up items-center justify-center rounded-2xl bg-white/10 text-flame-300 ring-1 ring-white/15 backdrop-blur">
+                <Lock size={28} />
               </div>
-              
-              <h1 className="pin-title">Entrez votre code secret</h1>
+              <h1 className="animate-fade-up text-center font-display text-2xl font-bold text-white [animation-delay:80ms]">
+                Entrez votre code secret
+              </h1>
+              <p className="mt-1.5 animate-fade-up text-center text-sm text-ink-300 [animation-delay:120ms]">
+                Pour protéger vos billets et vos ventes
+              </p>
 
-              <div className="pin-dots-container">
-                {[...Array(MAX_LENGTH)].map((_, index) => (
+              {/* Indicateurs de saisie */}
+              <div key={echecs} className={clsx('mt-10 flex gap-5', echecs > 0 && 'animate-shake')}>
+                {Array.from({ length: MAX_LENGTH }, (_, index) => (
                   <div
                     key={index}
-                    className={`pin-dot ${code.length > index ? 'filled' : 'empty'}`}
+                    className={clsx(
+                      'size-4 rounded-full transition-all duration-300',
+                      code.length > index
+                        ? 'animate-pop bg-flame-500 shadow-[0_0_16px] shadow-flame-500/70'
+                        : error ? 'bg-rose-500/40 ring-2 ring-rose-400/60' : 'bg-white/15 ring-2 ring-white/20'
+                    )}
                   />
                 ))}
               </div>
 
-              {error && <div className="pin-error">{error}</div>}
+              <p className={clsx('mt-5 h-5 text-sm font-medium transition-opacity', error ? 'text-rose-300 opacity-100' : 'opacity-0')} role="alert">
+                {error || ' '}
+              </p>
 
-              <div className="pin-keypad">
-                {[1, 2, 3, 4, 5, 6, 7, 8, 9].map((num) => (
-                  <button
-                    key={num}
-                    onClick={() => handleNumberClick(num.toString())}
-                    className="pin-key"
-                  >
-                    {num}
-                  </button>
-                ))}
-                <div></div>
-                <button
-                  onClick={() => handleNumberClick('0')}
-                  className="pin-key"
-                >
-                  0
-                </button>
-                <div></div>
+              {/* Pavé numérique */}
+              <div className="mt-6 grid grid-cols-3 gap-4">
+                {[...TOUCHES, null, '0', 'effacer'].map((touche, i) => {
+                  if (touche === null) {
+                    return (
+                      <div key={i} className="flex items-center justify-center">
+                        {verification && <Spinner className="size-6 text-flame-400" />}
+                      </div>
+                    );
+                  }
+                  if (touche === 'effacer') {
+                    return (
+                      <button
+                        key={i}
+                        onClick={handleDelete}
+                        disabled={bloque || code.length === 0}
+                        className="flex size-[4.5rem] items-center justify-center rounded-full text-ink-300 transition hover:text-white active:scale-90 disabled:opacity-30"
+                        aria-label="Effacer"
+                      >
+                        <Delete size={26} />
+                      </button>
+                    );
+                  }
+                  return (
+                    <button
+                      key={i}
+                      onClick={() => handleNumberClick(touche)}
+                      disabled={bloque}
+                      className="flex size-[4.5rem] items-center justify-center rounded-full bg-white/[0.07] font-display text-2xl font-semibold text-white ring-1 ring-white/10 backdrop-blur transition-all duration-200 hover:bg-white/15 active:scale-90 active:bg-flame-500 disabled:opacity-50"
+                    >
+                      {touche}
+                    </button>
+                  );
+                })}
               </div>
-
-              <button
-                onClick={handleDelete}
-                className="pin-delete-button"
-              >
-                <Delete size={24} />
-                Effacer
-              </button>
-
-              <button
-                onClick={handleConfirm}
-                className="pin-confirm-button"
-                disabled={code.length !== MAX_LENGTH}
-              >
-                Confirmer
-              </button>
             </>
           )}
         </div>
+
+        {!isSuccess && (
+          <button onClick={handleChangerDeCompte} className="text-sm font-medium text-ink-400 transition hover:text-white">
+            Ce n'est pas vous ? <span className="font-semibold text-flame-300">Changer de compte</span>
+          </button>
+        )}
       </div>
-    </>
+    </FondNuit>
   );
 };
 

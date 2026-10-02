@@ -16,41 +16,45 @@ import PreviewCreateEvents from './composants/mode marchand/ajout-evenement.tsx'
 import QRScanner from './composants/mode marchand/scanner.tsx';
 
 import ProfilePreview from './composants/profile-utilisateur.tsx';
+import { RoutePublique, RouteProtegee } from './composants/routes-protegees.tsx';
+import { AuthProvider } from './contexte/AuthContext.tsx';
+import { NotificationsProvider } from './composants/ui/Notifications.tsx';
 
 import './index.css';
 
 function App() {
   return (
-    <Router>
-      <Routes>
-      // Authentification
-        <Route path="/" element={<LoginScreen />} />
-        <Route path="/signup" element={<SignupScreen />} />
-        <Route path="/welcome" element={<WelcomeScreen />} />
-        <Route path="/secret-code" element={<SecretCodeScreen />} />
+    <AuthProvider>
+      <NotificationsProvider>
+        <Router>
+          <Routes>
+            {/* Authentification */}
+            <Route path="/" element={<RoutePublique><LoginScreen /></RoutePublique>} />
+            <Route path="/signup" element={<SignupScreen />} />
+            <Route path="/secret-code" element={<RouteProtegee pinRequis={false}><SecretCodeScreen /></RouteProtegee>} />
+            <Route path="/welcome" element={<RouteProtegee><WelcomeScreen /></RouteProtegee>} />
 
-      // Mode client
-        <Route path="/discovery-event" element={<HomeDiscoveryScreen />} />
-        <Route path="/event/:eventId" element={<EventDetailScreen />} />
-        <Route path="/payment/:eventId" element={<PaymentProcess />} />
-        <Route path="/tickets" element={<TicketList />} />
+            {/* Mode client */}
+            <Route path="/discovery-event" element={<RouteProtegee mode="client"><HomeDiscoveryScreen /></RouteProtegee>} />
+            <Route path="/event/:eventId" element={<RouteProtegee mode="client"><EventDetailScreen /></RouteProtegee>} />
+            <Route path="/payment/:eventId" element={<RouteProtegee mode="client"><PaymentProcess /></RouteProtegee>} />
 
-      // Mode marchand
-        <Route path="/dashboard-marchand" element={<MerchantDashboard />} />
-        <Route path="/events" element={<PreviewMerchantEvents />} />
-        <Route path="/create-event" element={<PreviewCreateEvents />} />
-        <Route path="/scanner" element={<QRScanner />} />
-      
-      // Profil utilisateur
-        <Route path="/profil" element={<ProfilePreview />} />
-        <Route path="*" element={<Navigate to="/" />} /> {/* Redirection si l'URL est invalide */}
-       </Routes>
-  </Router>
+            {/* Mode marchand */}
+            <Route path="/dashboard-marchand" element={<RouteProtegee mode="merchant"><MerchantDashboard /></RouteProtegee>} />
+            <Route path="/events" element={<RouteProtegee mode="merchant"><PreviewMerchantEvents /></RouteProtegee>} />
+            <Route path="/create-event" element={<RouteProtegee mode="merchant"><PreviewCreateEvents /></RouteProtegee>} />
+            <Route path="/scanner" element={<RouteProtegee mode="merchant"><QRScanner /></RouteProtegee>} />
+
+            {/* Communs aux deux modes */}
+            <Route path="/tickets" element={<RouteProtegee><TicketList /></RouteProtegee>} />
+            <Route path="/profil" element={<RouteProtegee><ProfilePreview /></RouteProtegee>} />
+
+            <Route path="*" element={<Navigate to="/" />} /> {/* Redirection si l'URL est invalide */}
+          </Routes>
+        </Router>
+      </NotificationsProvider>
+    </AuthProvider>
   );
 }
 
 export default App;
-
-/*
-
-*/

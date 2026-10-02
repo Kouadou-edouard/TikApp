@@ -1,57 +1,66 @@
 import React, { useState, useEffect } from "react";
-import {
-  User,
-  Settings,
-  HelpCircle,
-  Mail,
-  Phone,
-  Store,
-  RefreshCw,
-  LogOut,
-  Ticket
-} from "lucide-react";
-import classNames from "classnames";
-import "bootstrap/dist/css/bootstrap.min.css";
-import { auth, db } from "../firebase";
-import { doc, getDoc } from "firebase/firestore";
+import { ShieldCheck, HelpCircle, Mail, LogOut, Ticket, ChevronRight, ShoppingBag, Store, KeyRound, Lock, ChevronDown, LucideIcon } from "lucide-react";
+import clsx from "clsx";
+import { db } from "../firebase";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
 import { useNavigate } from 'react-router-dom';
-import { onAuthStateChanged, signOut } from "firebase/auth";
+import { EmailAuthProvider, reauthenticateWithCredential, updatePassword } from "firebase/auth";
+import { FirebaseError } from "firebase/app";
+import bcrypt from "bcryptjs";
+import { ACCUEIL_PAR_MODE, Mode, useAuth } from "../contexte/auth";
+import Page, { EnTete } from "./ui/Page";
+import Modale from "./ui/Modale";
+import Bouton, { Spinner } from "./ui/Bouton";
+import Champ from "./ui/Champ";
+import { useNotification } from "./ui/notifications";
+
+type Fenetre = "securite" | "aide" | "deconnexion" | null;
+
+const FAQ = [
+  { q: "Comment passer du mode client au mode marchand ?", r: "Utilisez l'interrupteur en haut de votre profil. Votre compte reste le même dans les deux modes." },
+  { q: "Où trouver mes billets ?", r: "Dans l'onglet « Billets » : chaque billet possède un QR code à présenter à l'entrée." },
+  { q: "Comment valider les billets de mon événement ?", r: "En mode marchand, ouvrez le scanner depuis la barre de navigation et visez le QR code du billet." },
+  { q: "Puis-je acheter un billet pour mon propre événement ?", r: "Non, l'achat est réservé aux autres utilisateurs." },
+  { q: "Le paiement est-il réel ?", r: "Non, le paiement Mobile Money est simulé : aucune somme n'est débitée." },
+];
+
+const LigneMenu = ({ icone: Icone, titre, sousTitre, onClick, danger }: { icone: LucideIcon; titre: string; sousTitre?: string; onClick: () => void; danger?: boolean }) => (
+  <button onClick={onClick} className="group flex w-full items-center gap-4 px-4 py-3.5 text-left transition-colors hover:bg-ink-50 active:bg-ink-100">
+    <span className={clsx("flex size-10 shrink-0 items-center justify-center rounded-xl transition-transform duration-300 ease-spring group-hover:scale-110", danger ? "bg-rose-50 text-rose-600" : "bg-flame-50 text-flame-600")}>
+      <Icone size={20} />
+    </span>
+    <span className="min-w-0 flex-1">
+      <span className={clsx("block font-semibold", danger ? "text-rose-600" : "text-ink-900")}>{titre}</span>
+      {sousTitre && <span className="block truncate text-sm text-ink-500">{sousTitre}</span>}
+    </span>
+    {!danger && <ChevronRight size={18} className="text-ink-300 transition-transform group-hover:translate-x-0.5" />}
+  </button>
+);
 
 const ProfilePreview: React.FC = () => {
-  const [activeSection, setActiveSection] = useState("profil");
-  const [userInfo, setUserInfo] = useState<{ firstName: string; lastName: string; email: string; currentMode?: string; phone?: string } | null>(null);
+  const [fenetre, setFenetre] = useState<Fenetre>(null);
+  const [ongletSecurite, setOngletSecurite] = useState<"password" | "secret">("password");
+  const [userInfo, setUserInfo] = useState<{ firstName: string; lastName: string; email: string } | null>(null);
   const navigate = useNavigate();
+  const notifier = useNotification();
+  const { user, mode, changerMode, deconnexion } = useAuth();
+  const [changementEnCours, setChangementEnCours] = useState(false);
 
-  useEffect(() => { 
-    const unsubscribe = onAuthStateChanged(auth, async (user) => {
-      if (user) {
-        console.log("Utilisateur authentifié :", user.uid);
-  
-        const userDocRef = doc(db, "users", user.uid);
-        const userSnap = await getDoc(userDocRef);
-  
-        if (userSnap.exists()) {
-          console.log("Données récupérées depuis Firestore :", userSnap.data());
-          const userData = userSnap.data();
-  
-          setUserInfo({
-            firstName: userData.firstname || "Prénom inconnu",
-            lastName: userData.lastname || "Nom inconnu",
-            email: userData.email || user.email,
-            currentMode: userData.type || "client",
-            phone: userData.phone || "Numéro inconnu",
-          });
-          
-        } else {
-          console.log("Aucun document trouvé pour cet utilisateur.");
-        }
-      } else {
-        console.log("Aucun utilisateur authentifié.");
+  useEffect(() => {
+    const fetchUser = async () => {
+      if (!user) return;
+      const userSnap = await getDoc(doc(db, "users", user.uid));
+      if (userSnap.exists()) {
+        const userData = userSnap.data();
+        setUserInfo({
+          firstName: userData.firstname || "",
+          lastName: userData.lastname || "",
+          email: userData.email || user.email,
+        });
       }
-    });
-  
-    return () => unsubscribe();
-  }, []);
+    };
+    fetchUser();
+  }, [user]);
 
   const [passwordForm, setPasswordForm] = useState({
     currentPassword: "",
@@ -69,14 +78,27 @@ const ProfilePreview: React.FC = () => {
     password: "",
     secretCode: "",
   });
+  const [enregistrement, setEnregistrement] = useState<"password" | "secret" | null>(null);
 
-  const handleModeSwitch = () => {
-    navigate('/welcome');
-    alert("Navigation vers l'écran de sélection de mode");
+  // Permutation directe client <-> marchand
+  const handleModeSwitch = async (nouveauMode: Mode) => {
+    if (nouveauMode === mode || changementEnCours) return;
+    setChangementEnCours(true);
+    try {
+      await changerMode(nouveauMode);
+      notifier.succes(`Vous êtes maintenant en mode ${nouveauMode === "merchant" ? "marchand" : "client"}`);
+      // Laisse le temps au curseur de glisser avant de changer d'écran
+      setTimeout(() => navigate(ACCUEIL_PAR_MODE[nouveauMode]), 350);
+    } catch (error) {
+      console.error("Erreur lors du changement de mode :", error);
+      notifier.erreur("Impossible de changer de mode, réessayez.");
+      setChangementEnCours(false);
+    }
   };
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>, formType: "password" | "secret") => {
-    const { name, value } = e.target;
+    const { name } = e.target;
+    const value = formType === "secret" ? e.target.value.replace(/\D/g, "").slice(0, 4) : e.target.value;
     if (formType === "password") {
       setPasswordForm((prev) => ({ ...prev, [name]: value }));
     } else {
@@ -85,21 +107,23 @@ const ProfilePreview: React.FC = () => {
   };
 
   const validateForm = (formType: "password" | "secret") => {
-    let errors = { password: "", secretCode: "" };
+    const errors = { password: "", secretCode: "" };
 
     if (formType === "password") {
-      if (passwordForm.newPassword !== passwordForm.confirmPassword) {
+      if (!passwordForm.currentPassword) {
+        errors.password = "Saisissez votre mot de passe actuel";
+      } else if (passwordForm.newPassword.length < 6) {
+        errors.password = "Le mot de passe doit contenir au moins 6 caractères";
+      } else if (passwordForm.newPassword !== passwordForm.confirmPassword) {
         errors.password = "Les mots de passe ne correspondent pas";
       }
-      if (passwordForm.newPassword.length < 8) {
-        errors.password = "Le mot de passe doit contenir au moins 8 caractères";
-      }
     } else {
-      if (secretCodeForm.newSecretCode !== secretCodeForm.confirmSecretCode) {
+      if (!/^\d{4}$/.test(secretCodeForm.currentSecretCode)) {
+        errors.secretCode = "Saisissez votre code secret actuel (4 chiffres)";
+      } else if (!/^\d{4}$/.test(secretCodeForm.newSecretCode)) {
+        errors.secretCode = "Le code secret doit contenir 4 chiffres";
+      } else if (secretCodeForm.newSecretCode !== secretCodeForm.confirmSecretCode) {
         errors.secretCode = "Les codes secrets ne correspondent pas";
-      }
-      if (secretCodeForm.newSecretCode.length !== 6) {
-        errors.secretCode = "Le code secret doit contenir 6 chiffres";
       }
     }
 
@@ -107,301 +131,194 @@ const ProfilePreview: React.FC = () => {
     return Object.values(errors).every((error) => error === "");
   };
 
-  const handleSubmit = (formType: "password" | "secret") => {
-    if (validateForm(formType)) {
-      alert(
-        formType === "password" ? "Mot de passe modifié" : "Code secret modifié"
-      );
+  const handleSubmit = async (e: React.FormEvent, formType: "password" | "secret") => {
+    e.preventDefault();
+    if (!user || !validateForm(formType)) return;
+    setEnregistrement(formType);
 
+    try {
       if (formType === "password") {
+        // Firebase exige une connexion récente : on revérifie le mot de passe actuel
+        const credential = EmailAuthProvider.credential(user.email ?? "", passwordForm.currentPassword);
+        await reauthenticateWithCredential(user, credential);
+        await updatePassword(user, passwordForm.newPassword);
         setPasswordForm({ currentPassword: "", newPassword: "", confirmPassword: "" });
+        notifier.succes("Mot de passe modifié");
       } else {
+        const userRef = doc(db, "users", user.uid);
+        const userSnap = await getDoc(userRef);
+        const codeCorrect = await bcrypt.compare(secretCodeForm.currentSecretCode, userSnap.data()?.pin ?? "");
+        if (!codeCorrect) {
+          setFormErrors({ password: "", secretCode: "Code secret actuel incorrect" });
+          return;
+        }
+        await updateDoc(userRef, { pin: await bcrypt.hash(secretCodeForm.newSecretCode, 10) });
         setSecretCodeForm({ currentSecretCode: "", newSecretCode: "", confirmSecretCode: "" });
+        notifier.succes("Code secret modifié");
       }
+      setFenetre(null);
+    } catch (error) {
+      console.error("Erreur lors de la modification :", error);
+      const motDePasseIncorrect = error instanceof FirebaseError
+        && ["auth/invalid-credential", "auth/wrong-password"].includes(error.code);
+      const message = motDePasseIncorrect
+        ? "Mot de passe actuel incorrect"
+        : "Une erreur est survenue, réessayez.";
+      setFormErrors(formType === "password"
+        ? { password: message, secretCode: "" }
+        : { password: "", secretCode: "Une erreur est survenue, réessayez." });
+    } finally {
+      setEnregistrement(null);
     }
-  };
-
-  const goToTickets = () => {
-    navigate('/tickets');
   };
 
   const handleSignOut = async () => {
     try {
-      await signOut(auth);
-      console.log("Utilisateur déconnecté");
+      await deconnexion();
       navigate('/');
     } catch (error) {
       console.error("Erreur de déconnexion:", error);
     }
   };
 
-  return (
-    <>
-      <style dangerouslySetInnerHTML={{
-        __html: `
-          .profile-container {
-            min-height: 100vh;
-            background: linear-gradient(135deg, #FAF7F0 0%, #F5F1E8 100%);
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-            padding: 24px 0;
-          }
-          
-          .profile-tabs {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 20px !important;
-            padding: 12px !important;
-            margin-bottom: 24px;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.08) !important;
-            display: flex;
-            gap: 12px;
-            justify-content: space-between;
-          }
-          
-          .tab-button {
-            flex: 1;
-            background: transparent !important;
-            border: none !important;
-            border-radius: 12px !important;
-            padding: 12px 16px !important;
-            font-weight: 600 !important;
-            font-size: 15px !important;
-            color: #8B4513 !important;
-            transition: all 0.3s ease !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            gap: 8px !important;
-          }
-          
-          .tab-button.active {
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            color: white !important;
-            box-shadow: 0 4px 16px rgba(139, 69, 19, 0.3) !important;
-          }
-          
-          .tab-button:hover:not(.active) {
-            background: rgba(139, 69, 19, 0.05) !important;
-          }
-          
-          .mode-switch-card {
-            background: linear-gradient(135deg, rgba(139, 69, 19, 0.1) 0%, rgba(101, 67, 33, 0.05) 100%) !important;
-            border: 1px solid rgba(139, 69, 19, 0.15) !important;
-            border-radius: 20px !important;
-            padding: 24px !important;
-            margin-bottom: 24px;
-            display: flex;
-            justify-content: space-between;
-            align-items: center;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.05) !important;
-          }
-          
-          .mode-info h5 {
-            font-size: 20px !important;
-            font-weight: 700 !important;
-            color: #2C1810 !important;
-            margin-bottom: 4px !important;
-          }
-          
-          .mode-info p {
-            font-size: 14px;
-            color: #8B7355;
-            margin: 0;
-          }
-          
-          .mode-switch-button {
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            border: none !important;
-            border-radius: 12px !important;
-            padding: 12px 24px !important;
-            font-weight: 600 !important;
-            font-size: 15px !important;
-            color: white !important;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 4px 16px rgba(139, 69, 19, 0.3) !important;
-            display: flex !important;
-            align-items: center !important;
-            gap: 8px !important;
-          }
-          
-          .mode-switch-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 6px 24px rgba(139, 69, 19, 0.4) !important;
-          }
-          
-          .profile-info-card {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 20px !important;
-            padding: 32px !important;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.08) !important;
-            margin-bottom: 20px;
-          }
-          
-          .profile-name {
-            font-size: 28px !important;
-            font-weight: 800 !important;
-            color: #2C1810 !important;
-            margin-bottom: 24px !important;
-          }
-          
-          .profile-info-row {
-            display: flex;
-            align-items: center;
-            gap: 12px;
-            padding: 14px 0;
-            font-size: 16px;
-            color: #4B5563;
-            font-weight: 500;
-            border-bottom: 1px solid rgba(139, 69, 19, 0.08);
-          }
-          
-          .profile-info-row:last-of-type {
-            border-bottom: none;
-          }
-          
-          .profile-info-icon {
-            width: 20px;
-            height: 20px;
-            color: #8B4513 !important;
-            flex-shrink: 0;
-          }
-          
-          .tickets-button {
-            width: 100% !important;
-            padding: 16px 24px !important;
-            background: linear-gradient(135deg, #10B981 0%, #059669 100%) !important;
-            border: none !important;
-            border-radius: 16px !important;
-            font-size: 16px !important;
-            font-weight: 700 !important;
-            color: white !important;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 6px 24px rgba(16, 185, 129, 0.3) !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            gap: 10px !important;
-            margin-top: 24px;
-          }
-          
-          .tickets-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 32px rgba(16, 185, 129, 0.4) !important;
-          }
-          
-          .logout-button {
-            width: 100% !important;
-            padding: 16px 24px !important;
-            background: linear-gradient(135deg, #EF4444 0%, #DC2626 100%) !important;
-            border: none !important;
-            border-radius: 16px !important;
-            font-size: 16px !important;
-            font-weight: 700 !important;
-            color: white !important;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 6px 24px rgba(239, 68, 68, 0.3) !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            gap: 10px !important;
-          }
-          
-          .logout-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 8px 32px rgba(239, 68, 68, 0.4) !important;
-          }
-          
-          .mode-badge {
-            display: inline-block;
-            padding: 8px 16px;
-            border-radius: 20px;
-            font-size: 14px;
-            font-weight: 700;
-            text-transform: uppercase;
-          }
-          
-          .mode-badge-client {
-            background: linear-gradient(135deg, #3B82F6 0%, #2563EB 100%);
-            color: white;
-          }
-          
-          .mode-badge-merchant {
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%);
-            color: white;
-          }
-        `
-      }} />
+  const initiales = userInfo ? `${userInfo.firstName.charAt(0)}${userInfo.lastName.charAt(0)}`.toUpperCase() : "";
+  const estMarchand = mode === "merchant";
 
-      <div className="profile-container">
-        <div className="container">
-          {/* Tabs */}
-          <div className="profile-tabs">
-            {[{ name: "Profil", icon: <User size={20} /> },
-              { name: "Paramètres", icon: <Settings size={20} /> },
-              { name: "Support", icon: <HelpCircle size={20} /> }].map((item) => (
+  return (
+    <Page>
+      <EnTete titre="Profil" />
+
+      {/* Carte d'identité */}
+      <section className="relative animate-fade-up overflow-hidden rounded-[2rem] bg-ink-950 p-6 text-white">
+        <div className="absolute -top-20 -right-16 size-56 animate-glow rounded-full bg-flame-500/30 blur-3xl" />
+        <div className="absolute inset-0 grain opacity-40" />
+        <div className="relative flex items-center gap-4">
+          {userInfo ? (
+            <div className="flex size-16 shrink-0 items-center justify-center rounded-2xl bg-gradient-to-br from-flame-400 to-flame-700 font-display text-2xl font-extrabold shadow-glow">
+              {initiales || "?"}
+            </div>
+          ) : (
+            <div className="size-16 shrink-0 animate-pulse rounded-2xl bg-white/10" />
+          )}
+          <div className="min-w-0">
+            {userInfo ? (
+              <>
+                <h2 className="truncate font-display text-xl font-bold">{`${userInfo.firstName} ${userInfo.lastName}`.trim() || "Utilisateur"}</h2>
+                <p className="flex items-center gap-1.5 truncate text-sm text-ink-300"><Mail size={14} />{userInfo.email}</p>
+              </>
+            ) : (
+              <>
+                <div className="h-6 w-40 animate-pulse rounded-lg bg-white/10" />
+                <div className="mt-2 h-4 w-52 animate-pulse rounded-lg bg-white/10" />
+              </>
+            )}
+          </div>
+        </div>
+
+        {/* Interrupteur de mode */}
+        <div className="relative mt-6">
+          <p className="mb-2 text-xs font-semibold tracking-[0.2em] text-ink-400 uppercase">Mode actif</p>
+          <div className="relative grid grid-cols-2 rounded-2xl bg-white/10 p-1 ring-1 ring-white/10" role="radiogroup" aria-label="Mode d'utilisation">
+            <span className={clsx(
+              "absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl bg-white shadow-lg transition-transform duration-500 ease-spring",
+              estMarchand && "translate-x-full"
+            )} />
+            {([["client", "Client", ShoppingBag], ["merchant", "Marchand", Store]] as const).map(([id, label, Icone]) => (
               <button
-                key={item.name}
-                className={classNames("tab-button", {
-                  "active": activeSection === item.name.toLowerCase(),
-                })}
-                onClick={() => setActiveSection(item.name.toLowerCase())}
+                key={id}
+                role="radio"
+                aria-checked={mode === id}
+                onClick={() => handleModeSwitch(id)}
+                disabled={changementEnCours}
+                className={clsx(
+                  "relative z-10 flex items-center justify-center gap-2 py-3 text-sm font-semibold transition-colors duration-300",
+                  mode === id ? "text-ink-950" : "text-ink-300 hover:text-white"
+                )}
               >
-                {item.icon}
-                <span>{item.name}</span>
+                {changementEnCours && mode !== id ? <Spinner /> : <Icone size={18} className={mode === id ? "text-flame-500" : ""} />}
+                {label}
               </button>
             ))}
           </div>
-
-          {/* Mode Switch Card */}
-          <div className="mode-switch-card">
-            <div className="mode-info">
-              <h5>
-                Mode actuel : {" "}
-                <span className={userInfo?.currentMode === "client" ? "mode-badge mode-badge-client" : "mode-badge mode-badge-merchant"}>
-                  {userInfo?.currentMode === "client" ? "Client" : "Marchand"}
-                </span>
-              </h5>
-              <p>Cliquez pour changer de mode</p>
-            </div>
-            <button className="mode-switch-button" onClick={handleModeSwitch}>
-              <RefreshCw size={20} />
-              Changer de mode
-            </button>
-          </div>
-
-          {/* Profile Section */}
-          {activeSection === "profil" && (
-            <div className="profile-info-card">
-              <h4 className="profile-name">{`${userInfo?.firstName} ${userInfo?.lastName}`}</h4>
-              
-              <div className="profile-info-row">
-                <Mail className="profile-info-icon" />
-                <span>{userInfo?.email}</span>
-              </div>
-              
-              <div className="profile-info-row">
-                <Phone className="profile-info-icon" />
-                <span>{userInfo?.phone}</span>
-              </div>
-
-              <button className="tickets-button" onClick={goToTickets}>
-                <Ticket size={22} />
-                Mes Tickets
-              </button>
-            </div>
-          )}
-
-          {/* Logout Button */}
-          <button className="logout-button" onClick={handleSignOut}>
-            <LogOut size={22} />
-            Se déconnecter
-          </button>
         </div>
-      </div>
-    </>
+      </section>
+
+      {/* Menu */}
+      <section className="mt-6 animate-fade-up divide-y divide-ink-100 overflow-hidden rounded-3xl bg-white ring-1 ring-ink-100 [animation-delay:100ms]">
+        <LigneMenu icone={Ticket} titre="Mes billets" sousTitre="QR codes et historique" onClick={() => navigate('/tickets')} />
+        <LigneMenu icone={ShieldCheck} titre="Sécurité" sousTitre="Mot de passe et code secret" onClick={() => setFenetre("securite")} />
+        <LigneMenu icone={HelpCircle} titre="Aide" sousTitre="Questions fréquentes" onClick={() => setFenetre("aide")} />
+      </section>
+
+      <section className="mt-6 animate-fade-up overflow-hidden rounded-3xl bg-white ring-1 ring-ink-100 [animation-delay:160ms]">
+        <LigneMenu icone={LogOut} titre="Se déconnecter" onClick={() => setFenetre("deconnexion")} danger />
+      </section>
+
+      <p className="mt-8 text-center text-xs text-ink-400">TikApp · Billetterie électronique tout-en-un</p>
+
+      {/* Sécurité */}
+      <Modale ouverte={fenetre === "securite"} onFermer={() => setFenetre(null)} titre="Sécurité">
+        <div className="relative mb-5 grid grid-cols-2 rounded-2xl bg-ink-100 p-1">
+          <span className={clsx("absolute inset-y-1 left-1 w-[calc(50%-0.25rem)] rounded-xl bg-white shadow-sm transition-transform duration-500 ease-spring", ongletSecurite === "secret" && "translate-x-full")} />
+          {([["password", "Mot de passe"], ["secret", "Code secret"]] as const).map(([id, label]) => (
+            <button key={id} onClick={() => setOngletSecurite(id)} className={clsx("relative z-10 py-2.5 text-sm font-semibold transition-colors", ongletSecurite === id ? "text-ink-950" : "text-ink-500")}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {ongletSecurite === "password" ? (
+          <form key="password" onSubmit={(e) => handleSubmit(e, "password")} className="animate-fade-in space-y-4 pb-2">
+            <Champ type="password" icone={Lock} name="currentPassword" label="Mot de passe actuel" autoComplete="current-password"
+              value={passwordForm.currentPassword} onChange={(e) => handleInputChange(e, "password")} />
+            <Champ type="password" icone={KeyRound} name="newPassword" label="Nouveau mot de passe" placeholder="6 caractères minimum" autoComplete="new-password"
+              value={passwordForm.newPassword} onChange={(e) => handleInputChange(e, "password")} />
+            <Champ type="password" icone={KeyRound} name="confirmPassword" label="Confirmer le nouveau mot de passe" autoComplete="new-password"
+              value={passwordForm.confirmPassword} onChange={(e) => handleInputChange(e, "password")} erreur={formErrors.password} />
+            <Bouton type="submit" pleineLargeur taille="lg" chargement={enregistrement === "password"}>Changer le mot de passe</Bouton>
+          </form>
+        ) : (
+          <form key="secret" onSubmit={(e) => handleSubmit(e, "secret")} className="animate-fade-in space-y-4 pb-2">
+            {([["currentSecretCode", "Code secret actuel"], ["newSecretCode", "Nouveau code (4 chiffres)"], ["confirmSecretCode", "Confirmer le nouveau code"]] as const).map(([name, label], i) => (
+              <Champ key={name} type="password" inputMode="numeric" maxLength={4} icone={ShieldCheck} name={name} label={label} placeholder="••••"
+                value={secretCodeForm[name]} onChange={(e) => handleInputChange(e, "secret")} erreur={i === 2 ? formErrors.secretCode : undefined}
+                className="[&_input]:tracking-[0.5em]" />
+            ))}
+            <Bouton type="submit" pleineLargeur taille="lg" chargement={enregistrement === "secret"}>Changer le code secret</Bouton>
+          </form>
+        )}
+      </Modale>
+
+      {/* Aide */}
+      <Modale ouverte={fenetre === "aide"} onFermer={() => setFenetre(null)} titre="Questions fréquentes">
+        <div className="space-y-2 pb-2">
+          {FAQ.map(({ q, r }) => (
+            <details key={q} className="group rounded-2xl bg-ink-50 ring-1 ring-ink-100 open:bg-white open:shadow-sm">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 font-semibold text-ink-900 [&::-webkit-details-marker]:hidden">
+                {q}
+                <ChevronDown size={18} className="shrink-0 text-ink-400 transition-transform duration-300 group-open:rotate-180" />
+              </summary>
+              <p className="-mt-1 px-4 pb-4 text-sm leading-relaxed text-ink-600">{r}</p>
+            </details>
+          ))}
+        </div>
+      </Modale>
+
+      {/* Déconnexion */}
+      <Modale
+        ouverte={fenetre === "deconnexion"}
+        onFermer={() => setFenetre(null)}
+        titre="Se déconnecter ?"
+        pied={
+          <>
+            <Bouton variante="secondaire" pleineLargeur onClick={() => setFenetre(null)}>Annuler</Bouton>
+            <Bouton variante="danger" pleineLargeur onClick={handleSignOut} icone={<LogOut size={18} />}>Se déconnecter</Bouton>
+          </>
+        }
+      >
+        <p className="pb-2 text-ink-600">Vous devrez saisir à nouveau votre mot de passe et votre code secret pour revenir.</p>
+      </Modale>
+    </Page>
   );
 };
 

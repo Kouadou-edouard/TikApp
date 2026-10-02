@@ -1,17 +1,38 @@
 import React, { useState } from 'react';
-import { ChevronLeft, Eye, EyeOff, Phone, User, Lock, Calendar, Mail, Shield } from 'lucide-react';
-import 'bootstrap/dist/css/bootstrap.min.css';
+import { Eye, EyeOff, User, Lock, Calendar, Mail, ShieldCheck, ArrowRight, ArrowLeft, AlertCircle } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import bcrypt from "bcryptjs";
+import clsx from 'clsx';
+import { FirebaseError } from 'firebase/app';
 
 // Import Firebase
 import { auth, db } from "../../firebase";
 import { createUserWithEmailAndPassword } from "firebase/auth";
 import { setDoc, doc, serverTimestamp } from "firebase/firestore";
+import EcranAuth from '../ui/EcranAuth';
+import Champ from '../ui/Champ';
+import Bouton from '../ui/Bouton';
+import { useNotification } from '../ui/notifications';
+
+// Force du mot de passe sur 4 : longueur, majuscule, chiffre, caractère spécial
+const forceMotDePasse = (mdp: string) => {
+  if (!mdp) return 0;
+  let score = mdp.length >= 8 ? 1 : 0;
+  if (/[A-Z]/.test(mdp)) score++;
+  if (/\d/.test(mdp)) score++;
+  if (/[^A-Za-z0-9]/.test(mdp)) score++;
+  return Math.max(1, score);
+};
+
+const LIBELLES_FORCE = ['', 'Faible', 'Moyen', 'Bon', 'Excellent'];
+const COULEURS_FORCE = ['', 'bg-rose-500', 'bg-gold-500', 'bg-emerald-400', 'bg-emerald-600'];
 
 const SignupScreen = () => {
   const navigate = useNavigate();
+  const notifier = useNotification();
+  const [etape, setEtape] = useState<1 | 2>(1);
   const [showPassword, setShowPassword] = useState(false);
+  const [erreur, setErreur] = useState('');
   const [formData, setFormData] = useState({
     firstName: '',
     lastName: '',
@@ -23,37 +44,37 @@ const SignupScreen = () => {
   });
   const [isLoading, setIsLoading] = useState(false);
 
+  const majChamp = (champ: keyof typeof formData) => (e: React.ChangeEvent<HTMLInputElement>) => {
+    const valeur = champ === 'pin' ? e.target.value.replace(/\D/g, '').slice(0, 4) : e.target.value;
+    setFormData(prev => ({ ...prev, [champ]: valeur }));
+    setErreur('');
+  };
+
   const handleSignup = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    setIsLoading(true);
+
+    if (etape === 1) {
+      setEtape(2);
+      return;
+    }
 
     if (formData.password.length < 6) {
-      alert("Le mot de passe doit contenir au moins 6 caractères !");
-      setIsLoading(false);
-      return;
-    }
-  
-    if (formData.password !== formData.confirmPassword) {
-      alert("Les mots de passe ne correspondent pas !");
-      setIsLoading(false);
+      setErreur("Le mot de passe doit contenir au moins 6 caractères.");
       return;
     }
 
     if (formData.password !== formData.confirmPassword) {
-      alert("Les mots de passe ne correspondent pas !");
-      setIsLoading(false);
+      setErreur("Les mots de passe ne correspondent pas.");
       return;
     }
 
     if (formData.pin.length !== 4) {
-      alert("Le code PIN doit contenir exactement 4 chiffres !");
-      setIsLoading(false);
+      setErreur("Le code PIN doit contenir exactement 4 chiffres.");
       return;
     }
 
+    setIsLoading(true);
     try {
-      console.log("Tentative d'inscription avec :", formData);
- 
       // Hacher le code PIN avant de le stocker
       const hashedPin = await bcrypt.hash(formData.pin, 10);
 
@@ -74,332 +95,139 @@ const SignupScreen = () => {
         lastLogin: serverTimestamp()
       });
 
-      alert("Compte créé avec succès !");
-      setIsLoading(false);
+      notifier.succes("Bienvenue sur TikApp ! Votre compte est créé.");
       navigate('/');
     } catch (error) {
       console.error("Erreur lors de l'inscription :", error);
-      alert("Une erreur est survenue.");
+      if (error instanceof FirebaseError && error.code === 'auth/email-already-in-use') {
+        setEtape(1);
+        setErreur("Cette adresse e-mail est déjà utilisée.");
+      } else {
+        setErreur("Une erreur est survenue, réessayez.");
+      }
+    } finally {
       setIsLoading(false);
     }
   };
 
+  const force = forceMotDePasse(formData.password);
+
   return (
-    <>
-      <style dangerouslySetInnerHTML={{
-        __html: `
-          /* CSS personnalisé pour le thème marron/noir */
-          .signup-container {
-            min-height: 100vh;
-            background: linear-gradient(135deg, #2C1810 0%, #1A0F0A 100%);
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-          }
-          
-          .signup-header {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border-bottom: 1px solid rgba(139, 69, 19, 0.1) !important;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.1) !important;
-          }
-          
-          .back-button {
-            background: none !important;
-            border: none !important;
-            color: #8B4513 !important;
-            padding: 8px !important;
-            border-radius: 8px !important;
-            transition: all 0.2s ease;
-          }
-          
-          .back-button:hover {
-            background: rgba(139, 69, 19, 0.1) !important;
-            transform: translateX(-2px);
-          }
-          
-          .header-title {
-            font-size: 24px !important;
-            font-weight: 700 !important;
-            color: #2C1810 !important;
-            margin: 0 !important;
-          }
-          
-          .signup-card {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            box-shadow: 0 32px 64px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.1) !important;
-            border-radius: 24px !important;
-            max-width: 500px;
-            margin: 20px auto !important;
-          }
-          
-          .form-label-custom {
-            font-size: 14px !important;
-            font-weight: 600 !important;
-            color: #2C1810 !important;
-            letter-spacing: 0.01em;
-            margin-bottom: 8px !important;
-          }
-          
-          .form-control-custom {
-            padding: 16px 16px 16px 48px !important;
-            border: 2px solid #E5E5E5 !important;
-            border-radius: 12px !important;
-            font-size: 16px !important;
-            background: #FAFAFA !important;
-            color: #2C1810 !important;
-            font-weight: 400;
-            transition: all 0.3s ease !important;
-          }
-          
-          .form-control-custom:focus {
-            border-color: #8B4513 !important;
-            background: #FFF !important;
-            box-shadow: 0 0 0 4px rgba(139, 69, 19, 0.1) !important;
-          }
-          
-          .form-control-no-icon {
-            padding: 16px !important;
-          }
-          
-          .form-control-with-button {
-            padding-right: 56px !important;
-          }
-          
-          .input-icon {
-            position: absolute;
-            left: 16px;
-            top: 50%;
-            transform: translateY(-50%);
-            color: #8B4513;
-            width: 20px;
-            height: 20px;
-            z-index: 2;
-          }
-          
-          .password-toggle-group {
-            position: relative;
-          }
-          
-          .password-toggle-btn {
-            position: absolute;
-            right: 16px;
-            top: 50%;
-            transform: translateY(-50%);
-            background: none !important;
-            border: none !important;
-            color: #8B4513;
-            padding: 4px;
-            border-radius: 4px;
-            transition: all 0.2s ease;
-          }
-          
-          .password-toggle-btn:hover {
-            background: rgba(139, 69, 19, 0.1) !important;
-          }
-          
-          .btn-signup {
-            padding: 16px !important;
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            border: none !important;
-            border-radius: 12px !important;
-            font-size: 16px !important;
-            font-weight: 600 !important;
-            box-shadow: 0 4px 16px rgba(139, 69, 19, 0.3) !important;
-            transition: all 0.3s ease !important;
-            color: white !important;
-          }
-          
-          .btn-signup:hover:not(:disabled) {
-            transform: translateY(-1px);
-            box-shadow: 0 6px 24px rgba(139, 69, 19, 0.4) !important;
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-          }
-          
-          .btn-signup:disabled {
-            background: linear-gradient(135deg, #A0A0A0 0%, #808080 100%) !important;
-            cursor: not-allowed !important;
-          }
-          
-          .spinner {
-            width: 20px;
-            height: 20px;
-            border: 2px solid rgba(255, 255, 255, 0.3);
-            border-top: 2px solid white;
-            border-radius: 50%;
-            animation: spin 1s linear infinite;
-            margin-right: 8px;
-          }
-          
-          @keyframes spin {
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
-          }
-          
-          .row > .col-md-6 {
-            padding-left: 8px;
-            padding-right: 8px;
-          }
-          
-          .row {
-            margin-left: -8px;
-            margin-right: -8px;
-          }
-        `
-      }} />
-
-      <div className="signup-container">
-        {/* Header */}
-        <div className="signup-header p-3 d-flex align-items-center">
-          <button className="back-button me-3" onClick={() => navigate(-1)}>
-            <ChevronLeft size={24} />
-          </button>
-          <h1 className="header-title">Créer un compte</h1>
-        </div>
-
-        {/* Formulaire */}
-        <div className="signup-card p-5">
-          <form onSubmit={handleSignup}>
-            
-            {/* Prénom et Nom sur la même ligne */}
-            <div className="row mb-4">
-              <div className="col-md-6">
-                <label className="form-label form-label-custom">Prénom</label>
-                <div className="position-relative">
-                  <User className="input-icon" />
-                  <input 
-                    type="text" 
-                    className="form-control form-control-custom" 
-                    value={formData.firstName} 
-                    onChange={(e) => setFormData({ ...formData, firstName: e.target.value })} 
-                    placeholder="Votre prénom"
-                    required 
-                  />
-                </div>
-              </div>
-              <div className="col-md-6">
-                <label className="form-label form-label-custom">Nom</label>
-                <div className="position-relative">
-                  <User className="input-icon" />
-                  <input 
-                    type="text" 
-                    className="form-control form-control-custom" 
-                    value={formData.lastName} 
-                    onChange={(e) => setFormData({ ...formData, lastName: e.target.value })} 
-                    placeholder="Votre nom"
-                    required 
-                  />
-                </div>
-              </div>
+    <EcranAuth titre="Créer un compte" sousTitre="Un seul compte pour acheter, vendre et contrôler vos billets." retour>
+      {/* Progression */}
+      <div className="mb-7 flex items-center gap-3">
+        {[1, 2].map(n => (
+          <div key={n} className="flex flex-1 flex-col gap-2">
+            <div className="h-1.5 overflow-hidden rounded-full bg-ink-100">
+              <div className={clsx('h-full rounded-full bg-flame-500 transition-all duration-500 ease-spring', etape >= n ? 'w-full' : 'w-0')} />
             </div>
-
-            {/* Email */}
-            <div className="mb-4">
-              <label className="form-label form-label-custom">Adresse e-mail</label>
-              <div className="position-relative">
-                <Mail className="input-icon" />
-                <input 
-                  type="email" 
-                  className="form-control form-control-custom" 
-                  value={formData.email} 
-                  onChange={(e) => setFormData({ ...formData, email: e.target.value })} 
-                  placeholder="votre@email.com"
-                  required 
-                />
-              </div>
-            </div>
-
-            {/* Date de naissance */}
-            <div className="mb-4">
-              <label className="form-label form-label-custom">Date de naissance</label>
-              <div className="position-relative">
-                <Calendar className="input-icon" />
-                <input 
-                  type="date" 
-                  className="form-control form-control-custom" 
-                  value={formData.birthDate} 
-                  onChange={(e) => setFormData({ ...formData, birthDate: e.target.value })} 
-                  required 
-                />
-              </div>
-            </div>
-
-            {/* Mot de passe */}
-            <div className="mb-4">
-              <label className="form-label form-label-custom">Code secret</label>
-              <div className="position-relative password-toggle-group">
-                <Lock className="input-icon" />
-                <input 
-                  type={showPassword ? 'text' : 'password'} 
-                  className="form-control form-control-custom form-control-with-button" 
-                  value={formData.password} 
-                  onChange={(e) => setFormData({ ...formData, password: e.target.value })} 
-                  placeholder="••••••••"
-                  required 
-                />
-                <button 
-                  type="button" 
-                  className="password-toggle-btn" 
-                  onClick={() => setShowPassword(!showPassword)}
-                >
-                  {showPassword ? <EyeOff size={20} /> : <Eye size={20} />}
-                </button>
-              </div>
-            </div>
-
-            {/* Confirmation mot de passe */}
-            <div className="mb-4">
-              <label className="form-label form-label-custom">Confirmer le code secret</label>
-              <div className="position-relative">
-                <Lock className="input-icon" />
-                <input 
-                  type="password" 
-                  className="form-control form-control-custom" 
-                  value={formData.confirmPassword} 
-                  onChange={(e) => setFormData({ ...formData, confirmPassword: e.target.value })} 
-                  placeholder="••••••••"
-                  required 
-                />
-              </div>
-            </div>
-
-            {/* Code PIN */}
-            <div className="mb-5">
-              <label className="form-label form-label-custom">Code PIN (4 chiffres)</label>
-              <div className="position-relative">
-                <Shield className="input-icon" />
-                <input 
-                  type="password" 
-                  className="form-control form-control-custom" 
-                  value={formData.pin} 
-                  onChange={(e) => setFormData({ ...formData, pin: e.target.value })} 
-                  placeholder="••••"
-                  maxLength={4} 
-                  required  
-                />
-              </div>
-            </div>
-
-            {/* Bouton d'inscription */}
-            <button 
-              type="submit" 
-              className="btn btn-signup w-100 d-flex align-items-center justify-content-center" 
-              disabled={isLoading}
-            >
-              {isLoading ? (
-                <>
-                  <div className="spinner"></div>
-                  Chargement...
-                </>
-              ) : (
-                "S'inscrire"
-              )}
-            </button>
-
-          </form>
-        </div>
+            <span className={clsx('text-xs font-semibold', etape >= n ? 'text-ink-900' : 'text-ink-400')}>
+              {n === 1 ? '1. Identité' : '2. Sécurité'}
+            </span>
+          </div>
+        ))}
       </div>
-    </>
+
+      {erreur && (
+        <div key={erreur} className="mb-5 flex animate-shake items-center gap-2.5 rounded-2xl bg-rose-50 px-4 py-3 text-sm font-medium text-rose-700 ring-1 ring-rose-200" role="alert">
+          <AlertCircle size={18} className="shrink-0" />
+          {erreur}
+        </div>
+      )}
+
+      <form onSubmit={handleSignup}>
+        {etape === 1 ? (
+          <div key="etape-1" className="animate-fade-up space-y-5">
+            <div className="grid gap-5 sm:grid-cols-2">
+              <Champ label="Prénom" icone={User} name="firstName" value={formData.firstName} onChange={majChamp('firstName')} placeholder="Awa" autoComplete="given-name" required />
+              <Champ label="Nom" icone={User} name="lastName" value={formData.lastName} onChange={majChamp('lastName')} placeholder="Koné" autoComplete="family-name" required />
+            </div>
+            <Champ label="Adresse e-mail" icone={Mail} type="email" name="email" value={formData.email} onChange={majChamp('email')} placeholder="vous@exemple.com" autoComplete="email" required />
+            <Champ label="Date de naissance" icone={Calendar} type="date" name="birthDate" value={formData.birthDate} onChange={majChamp('birthDate')} required />
+
+            <Bouton type="submit" taille="lg" pleineLargeur iconeFin={<ArrowRight size={20} />}>
+              Continuer
+            </Bouton>
+          </div>
+        ) : (
+          <div key="etape-2" className="animate-fade-up space-y-5">
+            <div>
+              <Champ
+                label="Mot de passe"
+                icone={Lock}
+                type={showPassword ? 'text' : 'password'}
+                name="password"
+                value={formData.password}
+                onChange={majChamp('password')}
+                placeholder="6 caractères minimum"
+                autoComplete="new-password"
+                required
+                droite={
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword(!showPassword)}
+                    className="rounded-lg p-2 text-ink-400 transition hover:bg-ink-100 hover:text-ink-700"
+                    aria-label={showPassword ? 'Masquer le mot de passe' : 'Afficher le mot de passe'}
+                  >
+                    {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
+                  </button>
+                }
+              />
+              {formData.password && (
+                <div className="mt-2.5 flex items-center gap-3">
+                  <div className="flex flex-1 gap-1.5">
+                    {[1, 2, 3, 4].map(n => (
+                      <div key={n} className={clsx('h-1.5 flex-1 rounded-full transition-colors duration-300', n <= force ? COULEURS_FORCE[force] : 'bg-ink-100')} />
+                    ))}
+                  </div>
+                  <span className="w-16 text-right text-xs font-semibold text-ink-500">{LIBELLES_FORCE[force]}</span>
+                </div>
+              )}
+            </div>
+
+            <Champ label="Confirmer le mot de passe" icone={Lock} type="password" name="confirmPassword" value={formData.confirmPassword} onChange={majChamp('confirmPassword')} placeholder="••••••••" autoComplete="new-password" required />
+
+            <div className="rounded-2xl bg-ink-950 p-4 text-white">
+              <div className="mb-3 flex items-start gap-3">
+                <div className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-flame-500/20 text-flame-300">
+                  <ShieldCheck size={20} />
+                </div>
+                <div>
+                  <p className="font-semibold">Code secret à 4 chiffres</p>
+                  <p className="text-sm text-ink-300">Il vous sera demandé à chaque ouverture de l'application.</p>
+                </div>
+              </div>
+              <input
+                type="password"
+                inputMode="numeric"
+                name="pin"
+                value={formData.pin}
+                onChange={majChamp('pin')}
+                placeholder="••••"
+                maxLength={4}
+                required
+                aria-label="Code secret à 4 chiffres"
+                className="h-14 w-full rounded-xl bg-white/10 text-center font-display text-2xl tracking-[0.8em] text-white ring-1 ring-white/15 outline-none placeholder:text-ink-500 focus:ring-2 focus:ring-flame-400"
+              />
+            </div>
+
+            <div className="flex gap-3">
+              <Bouton variante="secondaire" taille="lg" onClick={() => setEtape(1)} icone={<ArrowLeft size={20} />} aria-label="Étape précédente" />
+              <Bouton type="submit" taille="lg" pleineLargeur chargement={isLoading}>
+                {isLoading ? 'Création du compte...' : 'Créer mon compte'}
+              </Bouton>
+            </div>
+          </div>
+        )}
+      </form>
+
+      <p className="mt-8 text-center text-sm text-ink-500">
+        Déjà inscrit ?{' '}
+        <button type="button" onClick={() => navigate('/')} className="font-semibold text-ink-950 underline decoration-flame-400 decoration-2 underline-offset-4 transition hover:text-flame-600">
+          Se connecter
+        </button>
+      </p>
+    </EcranAuth>
   );
 };
 

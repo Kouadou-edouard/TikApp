@@ -1,364 +1,254 @@
-import React, { useState, useEffect } from 'react';
-import { Search, Filter, ChevronDown, User, MapPin, Calendar, Euro, Ticket } from 'lucide-react';
-import { Button, Form, InputGroup, Row, Col, Card, Container } from 'react-bootstrap';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Search, MapPin, ArrowUpRight, SearchX, Flame, X } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
+import clsx from 'clsx';
 import { db } from '../../firebase';
 import { collection, getDocs } from 'firebase/firestore';
-import 'bootstrap/dist/css/bootstrap.min.css';
+import { useAuth } from '../../contexte/auth';
+import { getPlacesDisponibles } from '../../utils/billets';
+import { formaterPrix, formaterHeure, jourEtMois } from '../../utils/format';
+import Page from '../ui/Page';
+import Logo from '../ui/Logo';
+import { EtatVide, ImageEvenement, Pastille, Squelette } from '../ui/Elements';
 
 // Définition du type EventType
 interface EventType {
   id: string;
   title: string;
   description: string;
-  date: string;
+  date: Date | null;
   location: string;
   price: number;
   imageUrl: string;
+  category: string;
+  places: number;
+  userId: string;
 }
+
+const TOUTES = 'Tous';
+
+const PastilleDate = ({ date, className }: { date: Date; className?: string }) => {
+  const { jour, mois } = jourEtMois(date);
+  return (
+    <div className={clsx('flex w-14 flex-col items-center rounded-2xl bg-white/95 py-1.5 shadow-lg backdrop-blur', className)}>
+      <span className="font-display text-xl leading-none font-extrabold text-ink-950">{jour}</span>
+      <span className="text-[10px] font-bold tracking-wider text-flame-600">{mois}</span>
+    </div>
+  );
+};
+
+const Disponibilite = ({ places }: { places: number }) => {
+  if (places <= 0) return <Pastille ton="sombre">Complet</Pastille>;
+  if (places <= 10) return <Pastille ton="flame" className="bg-flame-500 text-white ring-flame-400"><Flame size={12} />Plus que {places}</Pastille>;
+  return null;
+};
 
 const HomeDiscoveryScreen = () => {
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [categorie, setCategorie] = useState(TOUTES);
   const [events, setEvents] = useState<EventType[]>([]);
-  const [filteredEvents, setFilteredEvents] = useState<EventType[]>([]);
+  const [chargement, setChargement] = useState(true);
 
   // 🔄 Récupération des événements depuis Firestore avec try/catch pour éviter les plantages
   useEffect(() => {
     const fetchEvents = async () => {
       try {
         const querySnapshot = await getDocs(collection(db, 'events'));
-        const eventsData = querySnapshot.docs.map(doc => {
-          const data = doc.data();
+        const debutAujourdhui = new Date();
+        debutAujourdhui.setHours(0, 0, 0, 0);
 
-          // 🕒 Conversion sécurisée du Timestamp Firestore en string lisible
-          let dateStr = '';
-          if (data.date?.seconds) {
-            const dateObj = new Date(data.date.seconds * 1000);
-            dateStr = dateObj.toLocaleDateString('fr-FR', {
-              day: 'numeric',
-              month: 'long',
-              year: 'numeric',
-              hour: '2-digit',
-              minute: '2-digit'
-            });
-          }
-
-          return {
-            id: doc.id,
-            title: data.title,
-            description: data.description,
-            date: dateStr,
-            location: data.location,
-            price: data.price,
-            imageUrl: data.imageUrl || '', // 📸 Prévention d'erreur si imageUrl est undefined
-          } as EventType;
-        });
-        console.log("Événements récupérés :", eventsData);
+        const eventsData = querySnapshot.docs
+          .map(doc => {
+            const data = doc.data();
+            return {
+              id: doc.id,
+              title: data.title ?? 'Événement',
+              description: data.description ?? '',
+              date: data.date?.seconds ? new Date(data.date.seconds * 1000) : null,
+              location: data.location ?? '',
+              price: Number(data.price) || 0,
+              imageUrl: data.imageUrl || '',
+              category: data.category || 'Autre',
+              places: getPlacesDisponibles(data),
+              userId: data.userId,
+            } as EventType;
+          })
+          // Seuls les événements à venir sont proposés, du plus proche au plus lointain
+          .filter(event => !event.date || event.date >= debutAujourdhui)
+          .sort((a, b) => (a.date?.getTime() ?? Infinity) - (b.date?.getTime() ?? Infinity));
 
         setEvents(eventsData);
-        setFilteredEvents(eventsData);
       } catch (error) {
         console.error("Erreur lors du chargement des événements :", error); // 🔥 Log propre de l'erreur
+      } finally {
+        setChargement(false);
       }
     };
 
     fetchEvents();
   }, []);
 
-  // 🔎 Gestion de la recherche en temps réel
-  const handleSearchChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const query = e.target.value.toLowerCase();
-    setSearchQuery(query);
+  const categories = useMemo(
+    () => [TOUTES, ...Array.from(new Set(events.map(e => e.category)))],
+    [events]
+  );
 
-    const filtered = events.filter(event => event.title.toLowerCase().includes(query));
-    setFilteredEvents(filtered);
-  };
+  // 🔎 Recherche en temps réel sur le titre et le lieu, puis filtre par catégorie
+  const filteredEvents = useMemo(() => {
+    const recherche = searchQuery.trim().toLowerCase();
+    return events.filter(event =>
+      (categorie === TOUTES || event.category === categorie) &&
+      (event.title.toLowerCase().includes(recherche) || event.location.toLowerCase().includes(recherche))
+    );
+  }, [events, searchQuery, categorie]);
+
+  const filtreActif = searchQuery !== '' || categorie !== TOUTES;
+  const aLaUne = !filtreActif ? filteredEvents.find(e => e.places > 0) : undefined;
+  const autres = filteredEvents.filter(e => e.id !== aLaUne?.id);
+
+  const ouvrir = (id: string) => navigate(`/event/${id}`);
 
   return (
-    <>
-      <style dangerouslySetInnerHTML={{
-        __html: `
-          /* CSS personnalisé pour le thème marron/noir */
-          .discovery-container {
-            min-height: 100vh;
-            background: linear-gradient(135deg, #FAF7F0 0%, #F5F1E8 100%);
-            font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-          }
-          
-          .discovery-header {
-            background: rgba(255, 255, 255, 0.95) !important;
-            backdrop-filter: blur(20px);
-            border-bottom: 1px solid rgba(139, 69, 19, 0.1) !important;
-            box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08) !important;
-          }
-          
-          .search-input-group {
-            background: #FAFAFA;
-            border: 2px solid #E5E5E5;
-            border-radius: 16px;
-            overflow: hidden;
-            transition: all 0.3s ease;
-          }
-          
-          .search-input-group:focus-within {
-            border-color: #8B4513;
-            box-shadow: 0 0 0 4px rgba(139, 69, 19, 0.1);
-          }
-          
-          .search-icon {
-            background: transparent !important;
-            border: none !important;
-            color: #8B4513 !important;
-            padding: 16px !important;
-          }
-          
-          .search-input {
-            background: transparent !important;
-            border: none !important;
-            font-size: 16px !important;
-            color: #2C1810 !important;
-            padding: 16px 20px 16px 0 !important;
-          }
-          
-          .search-input:focus {
-            box-shadow: none !important;
-            background: transparent !important;
-          }
-          
-          .search-input::placeholder {
-            color: #8B7355 !important;
-          }
-          
-          .profile-button {
-            width: 50px !important;
-            height: 50px !important;
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            border: none !important;
-            border-radius: 16px !important;
-            display: flex !important;
-            align-items: center !important;
-            justify-content: center !important;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 4px 16px rgba(139, 69, 19, 0.2) !important;
-          }
-          
-          .profile-button:hover {
-            transform: translateY(-2px) !important;
-            box-shadow: 0 8px 24px rgba(139, 69, 19, 0.3) !important;
-          }
-          
-          .event-card {
-            background: rgba(255, 255, 255, 0.9) !important;
-            backdrop-filter: blur(10px);
-            border: 1px solid rgba(139, 69, 19, 0.1) !important;
-            border-radius: 20px !important;
-            overflow: hidden;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 8px 32px rgba(0, 0, 0, 0.08) !important;
-            margin-bottom: 24px;
-          }
-          
-          .event-card:hover {
-            transform: translateY(-4px);
-            box-shadow: 0 16px 48px rgba(0, 0, 0, 0.15) !important;
-            border-color: rgba(139, 69, 19, 0.2) !important;
-          }
-          
-          .event-image {
-            height: 220px !important;
-            object-fit: cover !important;
-            width: 100% !important;
-            border-bottom: 1px solid rgba(139, 69, 19, 0.1);
-          }
-          
-          .event-body {
-            padding: 24px !important;
-          }
-          
-          .event-title {
-            font-size: 20px !important;
-            font-weight: 700 !important;
-            color: #2C1810 !important;
-            margin-bottom: 16px !important;
-            line-height: 1.3;
-          }
-          
-          .event-detail {
-            display: flex;
-            align-items: center;
-            margin-bottom: 12px;
-            font-size: 14px !important;
-            color: #6B7280 !important;
-            font-weight: 500;
-          }
-          
-          .event-detail-icon {
-            width: 16px;
-            height: 16px;
-            margin-right: 8px;
-            color: #8B4513 !important;
-          }
-          
-          .event-price {
-            font-size: 18px !important;
-            font-weight: 700 !important;
-            color: #8B4513 !important;
-          }
-          
-          .view-event-button {
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            border: none !important;
-            border-radius: 12px !important;
-            padding: 12px 24px !important;
-            font-weight: 600 !important;
-            font-size: 14px !important;
-            color: white !important;
-            transition: all 0.3s ease !important;
-            box-shadow: 0 4px 16px rgba(139, 69, 19, 0.2) !important;
-            margin-top: 16px;
-          }
-          
-          .view-event-button:hover {
-            transform: translateY(-1px);
-            box-shadow: 0 6px 24px rgba(139, 69, 19, 0.3) !important;
-          }
-          
-          .floating-button {
-            position: fixed !important;
-            bottom: 24px !important;
-            right: 24px !important;
-            z-index: 1000 !important;
-            background: linear-gradient(135deg, #8B4513 0%, #654321 100%) !important;
-            border: none !important;
-            border-radius: 24px !important;
-            padding: 16px 24px !important;
-            font-weight: 600 !important;
-            font-size: 16px !important;
-            color: white !important;
-            box-shadow: 0 8px 32px rgba(139, 69, 19, 0.4) !important;
-            transition: all 0.3s ease !important;
-            display: flex !important;
-            align-items: center !important;
-            gap: 8px !important;
-          }
-          
-          .floating-button:hover {
-            transform: translateY(-2px);
-            box-shadow: 0 12px 48px rgba(139, 69, 19, 0.5) !important;
-          }
-          
-          .no-events {
-            text-align: center;
-            padding: 80px 20px;
-            color: #8B7355;
-          }
-          
-          .no-events h3 {
-            font-size: 24px;
-            font-weight: 600;
-            color: #8B4513;
-            margin-bottom: 12px;
-          }
-          
-          .no-events p {
-            font-size: 16px;
-            margin: 0;
-          }
-        `
-      }} />
+    <Page largeur="xl">
+      {/* En-tête */}
+      <header className="sticky top-0 z-30 -mx-4 bg-paper/85 px-4 pt-[max(1rem,env(safe-area-inset-top))] pb-3 backdrop-blur-xl sm:-mx-6 sm:px-6">
+        <div className="flex items-center justify-between">
+          <Logo taille={32} />
+          <Pastille ton="flame">Mode client</Pastille>
+        </div>
 
-      <div className="discovery-container">
-        <header className="discovery-header sticky-top">
-          <div className="container py-3">
-            <div className="d-flex align-items-center gap-3">
-              <div className="search-input-group flex-grow-1">
-                <InputGroup className="border-0">
-                  <InputGroup.Text className="search-icon">
-                    <Search size={20} />
-                  </InputGroup.Text>
-                  <Form.Control
-                    className="search-input"
-                    type="text"
-                    placeholder="Rechercher un événement..."
-                    value={searchQuery}
-                    onChange={handleSearchChange}
-                  />
-                </InputGroup>
-              </div>
-
-              {/* Bouton Profil/Admin */}
-              <Button
-                className="profile-button"
-                onClick={() => navigate("/profil")}
-              >
-                <User size={24} color="white" />
-              </Button>
-            </div>
-          </div>
-        </header>
-
-        <Container className="py-4">
-          {filteredEvents.length === 0 ? (
-            <div className="no-events">
-              <h3>Aucun événement trouvé</h3>
-              <p>Essayez de modifier votre recherche ou revenez plus tard.</p>
-            </div>
-          ) : (
-            <Row>
-              {filteredEvents.map(event => (
-                <Col key={event.id} lg={4} md={6} className="mb-4">
-                  <Card className="event-card h-100">
-                    {/* 🖼️ Affichage de l'image ou fallback par défaut */}
-                    <Card.Img
-                      className="event-image"
-                      src={event.imageUrl || '/images/tikapp-events.png'} // ✅ Image de secours locale
-                      alt={event.title}
-                    />
-                    <Card.Body className="event-body d-flex flex-column">
-                      <Card.Title className="event-title">{event.title}</Card.Title>
-                      
-                      <div className="flex-grow-1">
-                        <div className="event-detail">
-                          <Calendar className="event-detail-icon" />
-                          <span>{event.date}</span>
-                        </div>
-                        
-                        <div className="event-detail">
-                          <MapPin className="event-detail-icon" />
-                          <span>{event.location}</span>
-                        </div>
-                        
-                        <div className="event-detail">
-                          <Euro className="event-detail-icon" />
-                          <span className="event-price">{event.price} €</span>
-                        </div>
-                      </div>
-                      
-                      <Button 
-                        className="view-event-button w-100"
-                        onClick={() => navigate(`/event/${event.id}`)}
-                      >
-                        Voir événement
-                      </Button>
-                    </Card.Body>
-                  </Card>
-                </Col>
-              ))}
-            </Row>
+        <div className="group relative mt-4">
+          <Search size={20} className="pointer-events-none absolute top-1/2 left-4 -translate-y-1/2 text-ink-400 transition-colors group-focus-within:text-flame-500" />
+          <input
+            type="search"
+            placeholder="Un concert, un lieu, un festival..."
+            value={searchQuery}
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => setSearchQuery(e.target.value)}
+            className="h-13 w-full rounded-2xl bg-white pr-12 pl-12 text-[15px] shadow-sm ring-1 ring-ink-100 transition outline-none placeholder:text-ink-400 focus:shadow-lg focus:ring-2 focus:ring-flame-500 [&::-webkit-search-cancel-button]:hidden"
+            aria-label="Rechercher un événement"
+          />
+          {searchQuery && (
+            <button onClick={() => setSearchQuery('')} className="absolute top-1/2 right-3 -translate-y-1/2 rounded-full p-1.5 text-ink-400 hover:bg-ink-100 hover:text-ink-700" aria-label="Effacer la recherche">
+              <X size={16} />
+            </button>
           )}
-        </Container>
+        </div>
 
-        {/* 🎟️ Bouton flottant "Voir mes tickets" */}
-        <Button
-          className="floating-button"
-          onClick={() => navigate("/tickets")}
-        >
-          <Ticket size={20} />
-          Voir mes tickets
-        </Button>
-      </div>
-    </>
+        {/* Catégories */}
+        {categories.length > 2 && (
+          <div className="-mx-4 mt-3 flex gap-2 overflow-x-auto px-4 pb-1 [scrollbar-width:none] sm:-mx-6 sm:px-6">
+            {categories.map(cat => (
+              <button
+                key={cat}
+                onClick={() => setCategorie(cat)}
+                className={clsx(
+                  'shrink-0 rounded-full px-4 py-2 text-sm font-semibold transition-all duration-300',
+                  categorie === cat ? 'bg-ink-950 text-white shadow-md' : 'bg-white text-ink-600 ring-1 ring-ink-100 hover:ring-ink-300'
+                )}
+              >
+                {cat}
+              </button>
+            ))}
+          </div>
+        )}
+      </header>
+
+      {chargement ? (
+        <div className="mt-4 space-y-6">
+          <Squelette className="h-72 rounded-3xl" />
+          <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+            {[0, 1, 2].map(i => <Squelette key={i} className="h-72 rounded-3xl" />)}
+          </div>
+        </div>
+      ) : filteredEvents.length === 0 ? (
+        <EtatVide
+          icone={SearchX}
+          titre={filtreActif ? 'Aucun résultat' : 'Pas encore d’événement'}
+          texte={filtreActif ? 'Essayez un autre mot-clé ou une autre catégorie.' : 'Revenez bientôt : de nouveaux événements arrivent.'}
+        />
+      ) : (
+        <div className="mt-4">
+          {/* À la une */}
+          {aLaUne && (
+            <section className="animate-fade-up">
+              <h2 className="mb-3 font-display text-lg font-bold text-ink-950">À la une</h2>
+              <button
+                onClick={() => ouvrir(aLaUne.id)}
+                className="group relative block h-80 w-full overflow-hidden rounded-[2rem] text-left shadow-ticket sm:h-96"
+              >
+                <ImageEvenement src={aLaUne.imageUrl} titre={aLaUne.title} className="absolute inset-0 size-full transition-transform duration-700 ease-spring group-hover:scale-105" />
+                <div className="absolute inset-0 bg-gradient-to-t from-ink-950 via-ink-950/40 to-transparent" />
+                <div className="absolute top-4 left-4 flex items-start gap-2">
+                  {aLaUne.date && <PastilleDate date={aLaUne.date} />}
+                </div>
+                <div className="absolute top-4 right-4 flex gap-2">
+                  <Pastille ton="sombre">{aLaUne.category}</Pastille>
+                  <Disponibilite places={aLaUne.places} />
+                </div>
+                <div className="absolute inset-x-0 bottom-0 p-6">
+                  <h3 className="font-display text-3xl leading-tight font-extrabold text-white sm:text-4xl">{aLaUne.title}</h3>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink-200">
+                    <span className="flex items-center gap-1.5"><MapPin size={15} />{aLaUne.location}</span>
+                    {aLaUne.date && <span>{formaterHeure(aLaUne.date)}</span>}
+                  </div>
+                  <div className="mt-5 flex items-center justify-between">
+                    <span className="font-display text-xl font-bold text-gold-300">{formaterPrix(aLaUne.price)}</span>
+                    <span className="flex items-center gap-1.5 rounded-full bg-flame-500 px-5 py-2.5 text-sm font-semibold text-white shadow-glow transition-transform duration-300 ease-spring group-hover:scale-105">
+                      Réserver <ArrowUpRight size={16} />
+                    </span>
+                  </div>
+                </div>
+              </button>
+            </section>
+          )}
+
+          {/* Liste */}
+          {autres.length > 0 && (
+            <section className="mt-8">
+              <h2 className="mb-3 font-display text-lg font-bold text-ink-950">
+                {filtreActif ? `${filteredEvents.length} résultat${filteredEvents.length > 1 ? 's' : ''}` : 'Prochainement'}
+              </h2>
+              <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+                {autres.map((event, i) => (
+                  <button
+                    key={event.id}
+                    onClick={() => ouvrir(event.id)}
+                    style={{ animationDelay: `${Math.min(i, 8) * 60}ms` }}
+                    className="group animate-fade-up overflow-hidden rounded-3xl bg-white text-left shadow-ticket ring-1 ring-ink-100 transition-all duration-500 ease-spring hover:-translate-y-1 hover:shadow-xl"
+                  >
+                    <div className="relative h-44 overflow-hidden">
+                      <ImageEvenement src={event.imageUrl} titre={event.title} className="size-full transition-transform duration-700 ease-spring group-hover:scale-110" />
+                      {event.date && <PastilleDate date={event.date} className="absolute top-3 left-3" />}
+                      <div className="absolute top-3 right-3"><Disponibilite places={event.places} /></div>
+                    </div>
+                    {/* Talon du billet */}
+                    <div className="relative px-5 pt-4 pb-5">
+                      <div className="mb-1 flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold tracking-wider text-flame-600 uppercase">{event.category}</span>
+                        {event.userId === user?.uid && <Pastille ton="or">Votre événement</Pastille>}
+                      </div>
+                      <h3 className="line-clamp-1 font-display text-lg font-bold text-ink-950">{event.title}</h3>
+                      <p className="mt-1 flex items-center gap-1.5 text-sm text-ink-500">
+                        <MapPin size={14} className="shrink-0" /><span className="truncate">{event.location}</span>
+                      </p>
+                      <div className="my-4 perforation text-ink-100" />
+                      <div className="flex items-center justify-between">
+                        <span className="font-display text-lg font-bold text-ink-950">{formaterPrix(event.price)}</span>
+                        <span className="flex size-10 items-center justify-center rounded-full bg-ink-950 text-white transition-all duration-300 ease-spring group-hover:rotate-45 group-hover:bg-flame-500">
+                          <ArrowUpRight size={18} />
+                        </span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+    </Page>
   );
 };
 
