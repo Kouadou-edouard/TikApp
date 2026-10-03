@@ -41,7 +41,7 @@ La particularité de TikApp est d'être **tout-en-un** : un même compte peut ê
 | Design | Tailwind CSS 4.3 (configuration dans `src/index.css`), icônes Lucide, polices Bricolage Grotesque et Plus Jakarta Sans |
 | Graphiques | Recharts |
 | Backend | Firebase Authentication, Cloud Firestore |
-| QR codes | `react-qr-reader` (lecture), api.qrserver.com (génération de l'image) |
+| QR codes | `@yudiel/react-qr-scanner` (lecture, caméra avant ou arrière), api.qrserver.com (génération de l'image) |
 | Outillage | Vite 6, `vite-plugin-pwa`, ESLint |
 
 ## Architecture
@@ -125,8 +125,6 @@ npm run dev
 ```
 
 L'application est alors disponible sur http://localhost:3000.
-
-> Le fichier `.npmrc` active `legacy-peer-deps`, car `react-qr-reader` n'est pas encore déclaré compatible avec React 19.
 
 ### Scripts
 

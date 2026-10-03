@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Camera, History, Check, X, Keyboard, ScanLine, ShieldCheck, ArrowRight } from 'lucide-react';
+import { Camera, History, Check, X, Keyboard, ScanLine, ShieldCheck, ArrowRight, SwitchCamera, CameraOff, RotateCcw } from 'lucide-react';
 import clsx from 'clsx';
 import { db } from "../../firebase";
 import {
@@ -12,7 +12,7 @@ import {
   Timestamp,
   addDoc,
 } from "firebase/firestore";
-import { QrReader } from 'react-qr-reader';
+import { Scanner, IScannerError } from '@yudiel/react-qr-scanner';
 import { useAuth } from '../../contexte/auth';
 import { formaterHeure } from '../../utils/format';
 import NavigationBas from '../ui/NavigationBas';
@@ -34,8 +34,25 @@ interface Resultat {
   code: string;
 }
 
-// Erreurs de décodage émises à chaque image sans QR code : elles sont normales
-const ERREURS_DE_LECTURE = ['NotFoundException', 'ChecksumException', 'FormatException'];
+type CoteCamera = 'environment' | 'user';
+const CLE_CAMERA = 'tikapp_camera_scanner';
+
+// Caméra choisie lors de la dernière utilisation sur cet appareil (arrière par défaut)
+const lireCamera = (): CoteCamera => {
+  try {
+    return localStorage.getItem(CLE_CAMERA) === 'user' ? 'user' : 'environment';
+  } catch {
+    return 'environment';
+  }
+};
+
+const MESSAGES_CAMERA: Partial<Record<IScannerError['kind'], string>> = {
+  'permission-denied': "L'accès à la caméra a été refusé. Autorisez-le dans les réglages du navigateur.",
+  'no-camera': 'Aucune caméra détectée sur cet appareil.',
+  'in-use': 'La caméra est déjà utilisée par une autre application.',
+  'overconstrained': "Cette caméra n'est pas disponible sur cet appareil.",
+  'insecure-context': 'La caméra nécessite une connexion sécurisée (https).',
+};
 
 const QRScanner: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'scanner' | 'history'>('scanner');
@@ -45,11 +62,15 @@ const QRScanner: React.FC = () => {
   const [saisieManuelle, setSaisieManuelle] = useState(false);
   const [codeManuel, setCodeManuel] = useState('');
   const [evenements, setEvenements] = useState<Map<string, string>>(new Map());
+  const [camera, setCamera] = useState<CoteCamera>(lireCamera);
+  const [erreurCamera, setErreurCamera] = useState<string | null>(null);
+  // Incrémenté pour relancer la caméra après une erreur
+  const [tentative, setTentative] = useState(0);
   const { user } = useAuth();
   // Route protégée : le marchand est forcément connecté
   const merchantId = user!.uid;
 
-  // react-qr-reader garde la première version du callback : l'état courant passe par des références
+  // Verrou synchrone : un seul billet traité à la fois, même si plusieurs détections arrivent d'affilée
   const occupeRef = useRef(false);
   const evenementsRef = useRef(evenements);
   evenementsRef.current = evenements;
@@ -146,9 +167,25 @@ const QRScanner: React.FC = () => {
     occupeRef.current = false;
   };
 
-  const handleError = (err: unknown) => {
-    if (err instanceof Error && ERREURS_DE_LECTURE.includes(err.name)) return;
+  const handleErreurCamera = (err: IScannerError) => {
     console.error("Erreur du scanner :", err);
+    setErreurCamera(MESSAGES_CAMERA[err.kind] ?? "Impossible d'accéder à la caméra.");
+  };
+
+  const changerCamera = () => {
+    const nouvelle: CoteCamera = camera === 'environment' ? 'user' : 'environment';
+    setCamera(nouvelle);
+    setErreurCamera(null);
+    try {
+      localStorage.setItem(CLE_CAMERA, nouvelle);
+    } catch {
+      // préférence non mémorisée, sans conséquence
+    }
+  };
+
+  const relancerCamera = () => {
+    setErreurCamera(null);
+    setTentative(n => n + 1);
   };
 
   const validesAujourdhui = scanHistory.filter(s => s.status === 'Validé' && s.date.toDateString() === new Date().toDateString()).length;
@@ -183,17 +220,25 @@ const QRScanner: React.FC = () => {
           <section className="mt-6 animate-fade-up">
             {/* Viseur */}
             <div className="relative aspect-square overflow-hidden rounded-[2rem] bg-ink-900 ring-1 ring-white/10">
-              <QrReader
-                constraints={{ facingMode: 'environment' }}
-                onResult={(result, error) => {
-                  if (result) handleScan(result.getText());
-                  if (error) handleError(error);
-                }}
-                scanDelay={400}
-                containerStyle={{ width: '100%', height: '100%' }}
-                videoContainerStyle={{ width: '100%', height: '100%', paddingTop: 0 }}
-                videoStyle={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
+              {!erreurCamera && (
+                <Scanner
+                  key={`${camera}-${tentative}`}
+                  constraints={{ facingMode: camera }}
+                  formats={['qr_code']}
+                  onScan={(codes) => codes[0] && handleScan(codes[0].rawValue)}
+                  onError={handleErreurCamera}
+                  paused={!!resultat}
+                  allowMultiple
+                  scanDelay={1500}
+                  sound={false}
+                  components={{ finder: false, torch: false, onOff: false, zoom: false }}
+                  styles={{
+                    container: { width: '100%', height: '100%' },
+                    // La caméra avant s'affiche en miroir, comme un selfie
+                    video: { width: '100%', height: '100%', objectFit: 'cover', transform: camera === 'user' ? 'scaleX(-1)' : undefined },
+                  }}
+                />
+              )}
               <div className="pointer-events-none absolute inset-0">
                 <div className="absolute inset-0 bg-[radial-gradient(circle_at_center,transparent_38%,rgb(14_11_20/0.65)_72%)]" />
                 {/* Coins du cadre */}
@@ -209,6 +254,32 @@ const QRScanner: React.FC = () => {
                   {verification ? 'Vérification du billet...' : 'Placez le QR code dans le cadre'}
                 </p>
               </div>
+
+              {/* Choix de la caméra */}
+              {!resultat && (
+                <button
+                  onClick={changerCamera}
+                  className="absolute top-4 right-4 z-10 flex items-center gap-2 rounded-full bg-ink-950/60 px-3.5 py-2 text-sm font-semibold text-white ring-1 ring-white/20 backdrop-blur-md transition hover:bg-ink-950/80 active:scale-95"
+                  aria-label={`Passer à la caméra ${camera === 'environment' ? 'avant' : 'arrière'}`}
+                >
+                  <SwitchCamera size={18} className="transition-transform duration-500 ease-spring" style={{ transform: camera === 'user' ? 'rotate(180deg)' : undefined }} />
+                  {camera === 'environment' ? 'Arrière' : 'Avant'}
+                </button>
+              )}
+
+              {/* Caméra indisponible */}
+              {erreurCamera && (
+                <div className="absolute inset-0 z-10 flex animate-fade-in flex-col items-center justify-center bg-ink-900 p-8 text-center">
+                  <span className="mb-4 flex size-14 items-center justify-center rounded-2xl bg-white/10 text-flame-300"><CameraOff size={28} /></span>
+                  <p className="font-semibold">{erreurCamera}</p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-2">
+                    <Bouton taille="sm" icone={<RotateCcw size={16} />} onClick={relancerCamera}>Réessayer</Bouton>
+                    <Bouton taille="sm" variante="clair" icone={<SwitchCamera size={16} />} onClick={changerCamera}>
+                      Caméra {camera === 'environment' ? 'avant' : 'arrière'}
+                    </Bouton>
+                  </div>
+                </div>
+              )}
 
               {/* Résultat */}
               {resultat && (
